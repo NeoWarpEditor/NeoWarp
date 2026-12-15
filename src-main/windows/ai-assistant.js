@@ -368,6 +368,12 @@ async function webSearch (query) {
   return out;
 }
 
+// 工程加载失败后仍然可以使用的工具：它们不读写工程里的积木和数据
+const TOOLS_SAFE_AFTER_LOAD_FAILURE = [
+  'getSystemTime', 'getSystemInfo', 'searchExtensions', 'getSpriteLibrary',
+  'getAIChangeStatus', 'dropAIChanges'
+];
+
 class AIAssistantWindow extends AbstractWindow {
   constructor (editorWindow) {
     super();
@@ -405,6 +411,11 @@ class AIAssistantWindow extends AbstractWindow {
           return null;
         }
       }
+      // 工程加载失败时 VM 里是默认/空工程。把它当成工程内容交给模型，模型会以为
+      // 用户的工程是空的。返回明确的失败标记，由页面如实告诉模型。
+      if (this.editorWindow.projectLoadFailed) {
+        return {projectJSON: null, extensionBlocks: '', loadFailed: true, error: this.editorWindow.projectLoadError};
+      }
       return new Promise((resolve) => {
         if (!this.editorWindow || this.editorWindow.window.isDestroyed()) {
           resolve(null);
@@ -416,12 +427,23 @@ class AIAssistantWindow extends AbstractWindow {
         const handler = (event, data) => {
           if (data && data.requestId === requestId) {
             ipcMain.removeListener('project-json-response', handler);
-            resolve(data.projectJSON || null);
+            if (data.projectJSON || data.snapshot) {
+              // 页面用的是 snapshot（带编号的 DSL 工程快照）和 extensionBlocks（已加载扩展的
+              // 积木写法）；projectJSON 只在旧版页面需要时才有值
+              resolve({
+                projectJSON: data.projectJSON || null,
+                extensionBlocks: data.extensionBlocks || '',
+                snapshot: data.snapshot || null
+              });
+            } else {
+              resolve(null);
+            }
           }
         };
         ipcMain.on('project-json-response', handler);
-        this.editorWindow.window.webContents.send('request-project-json', { requestId });
-        // 大工程的 vm.toJSON() 同步序列化要数秒，5 秒会白白丢掉整次读取
+        // needJson: false：页面不再读取整份工程 JSON，编辑器跳过体积大、耗时久的序列化
+        this.editorWindow.window.webContents.send('request-project-json', { requestId, needJson: false });
+        // 快照的生成很快，超时只是兜底
         setTimeout(() => {
           ipcMain.removeListener('project-json-response', handler);
           resolve(null);
@@ -577,17 +599,20 @@ class AIAssistantWindow extends AbstractWindow {
           processingWillPreventUnload = false;
           return;
         }
+        // 关闭的原因有两种：AI 还在生成，或者（SOLO）工程有未保存的修改。
+        // 页面用 beforeunload 拦截卸载，主进程不知道是哪一种，由窗口对象给出提示文字。
+        const unsavedWarning = typeof this.getUnloadWarning === 'function' ? this.getUnloadWarning() : null;
         const choice = dialog.showMessageBoxSync(this.window, {
           title: APP_NAME,
           type: 'warning',
           buttons: [
-            translate('ai-close.stay'),
-            translate('ai-close.leave')
+            unsavedWarning ? unsavedWarning.stay : translate('ai-close.stay'),
+            unsavedWarning ? unsavedWarning.leave : translate('ai-close.leave')
           ],
           cancelId: 0,
           defaultId: 0,
-          message: translate('ai-close.message'),
-          detail: translate('ai-close.detail'),
+          message: unsavedWarning ? unsavedWarning.message : translate('ai-close.message'),
+          detail: unsavedWarning ? unsavedWarning.detail : translate('ai-close.detail'),
           noLink: true
         });
         if (choice === 1) {
@@ -666,6 +691,16 @@ class AIAssistantWindow extends AbstractWindow {
       if (!this.editorWindow || this.editorWindow.window.isDestroyed()) {
         return { success: false, error: 'Editor window not available' };
       }
+    }
+    // 工程加载失败后 VM 里是默认/空工程：拒绝一切读写工程数据的工具，直到换成能加载的工程。
+    // 读工具会把空工程当成用户的工程交给模型；写工具的修改不会进入用户的文件。
+    if (this.editorWindow.projectLoadFailed && TOOLS_SAFE_AFTER_LOAD_FAILURE.indexOf(toolName) === -1) {
+      return {
+        success: false,
+        error: 'The project file could not be loaded (' + this.editorWindow.projectLoadError + '). ' +
+          'The editor is holding an empty placeholder project, so block tools cannot be used and nothing will be saved. ' +
+          'Tell the user that the project could not be opened and that they need to open a working project file.'
+      };
     }
     return new Promise((resolve) => {
       // 随机后缀：模型一轮里并行发多个工具调用时（Promise.all 同时派发），

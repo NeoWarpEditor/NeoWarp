@@ -683,6 +683,42 @@ p {
 }
 
 /* ============================================================
+   NeoWarp: 扩展详情弹窗（tw-extension-detail-modal）
+   扩展库里点击卡片后打开的左右分栏弹窗。它的编译后类名
+   （extension-detail-modal_modal-overlay_hash / ..._modal-content_hash）
+   同时会被上方的通用规则 [class*="modal-overlay"] / [class*="modal-content"]
+   命中，所以本节必须写在通用规则之后，并用同等的 !important 才能覆盖。
+   ============================================================ */
+
+/* 遮罩：毛玻璃。
+   通用遮罩的底色是 --ui-modal-overlay（浅色主题下 = 强调色，90% 不透明度，
+   默认强调色为红色），盖在编辑器上几乎是一整片纯色，编辑器内容透不出来。
+   这里把底色换成随主题切换的半透明色：底色变透后背景模糊才会显现出来，
+   编辑器内容透出为柔和的色块；模糊半径比通用规则略大，遮住背景里的小字。
+   不带主题选择器的规则即浅色主题；深色主题单独指定深色底色，但比弹窗
+   本身（--ui-modal-background，近黑）略亮，深色弹窗压在上面才不会糊成一片。 */
+:global([class*="extension-detail-modal_modal-overlay_"]) {
+  background-color: rgba(222, 224, 231, 0.68) !important;
+  backdrop-filter: saturate(160%) blur(24px) !important;
+  -webkit-backdrop-filter: saturate(160%) blur(24px) !important;
+
+  /* 兼作弹性容器，供下方弹窗垂直居中 */
+  display: flex;
+}
+[data-gui-theme="dark"] :global([class*="extension-detail-modal_modal-overlay_"]) {
+  background-color: rgba(56, 58, 64, 0.55) !important;
+}
+
+/* 弹窗位置：水平、垂直居中。
+   弹窗自带样式是 margin: 6vh auto 0（贴顶），窗口较高时下方会空出一大截。
+   遮罩是 flex 容器，弹窗写 margin: auto 即可在两个方向上居中。
+   用 auto 外边距而不是 align-items: center，是因为弹窗高度超出遮罩时
+   auto 外边距会自动归零、从顶部开始排，不会把弹窗顶部裁掉。 */
+:global([class*="extension-detail-modal_modal-content_"]) {
+  margin: auto !important;
+}
+
+/* ============================================================
    NeoWarp: 编辑器顶栏（menu-bar）主题适配
    亮色模式：原生样式（直角贴边），不做任何覆盖
    深色模式：圆角悬浮 + 柔和阴影

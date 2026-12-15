@@ -16,6 +16,7 @@
     hostNickname: $('host-nickname'),
     hostAvatar: $('host-avatar'),
     hostAvatarPicker: $('host-avatar-picker'),
+    hostAvatarBtn: $('host-avatar-btn'),
     hostPassword: $('host-password'),
     hostPort: $('host-port'),
     permAddExtension: $('perm-add-extension'),
@@ -27,6 +28,7 @@
     joinNickname: $('join-nickname'),
     joinAvatar: $('join-avatar'),
     joinAvatarPicker: $('join-avatar-picker'),
+    joinAvatarBtn: $('join-avatar-btn'),
     btnRefresh: $('btn-refresh'),
     discoveryList: $('discovery-list'),
     joinIp: $('join-ip'),
@@ -84,6 +86,7 @@
   }
 
   function showView (name) {
+    closeAvatarPickers();
     el.viewHost.classList.toggle('visible', name === 'host');
     el.viewJoin.classList.toggle('visible', name === 'join');
     el.viewChat.classList.toggle('visible', name === 'chat');
@@ -161,35 +164,91 @@
 
   /* ===== 头像选择 ===== */
 
-  function buildAvatarPicker (container, preview, selected, onSelect) {
-    container.textContent = '';
+  // 点击头像弹出选择面板。面板挂在个人信息卡片上，不铺遮罩：
+  // 在面板外按下鼠标会收起面板，但这次点击照常落到下面的控件上；
+  // 焦点移出面板（且不在头像按钮上）时也会收起。
+  function buildAvatarPicker (container, preview, selected, onSelect, trigger) {
+    var current = selected;
+
+    var title = document.createElement('div');
+    title.className = 'avatar-popover-title';
+    title.textContent = '选择头像';
+    container.appendChild(title);
+
     AVATARS.forEach(function (emoji) {
       var button = document.createElement('button');
       button.type = 'button';
       button.className = 'avatar-option';
       button.textContent = emoji;
-      button.title = emoji;
-      button.setAttribute('aria-pressed', String(emoji === selected));
+      button.setAttribute('aria-pressed', String(emoji === current));
       button.addEventListener('click', function () {
-        var options = container.querySelectorAll('.avatar-option');
-        for (var i = 0; i < options.length; i++) {
-          options[i].setAttribute('aria-pressed', 'false');
-        }
-        button.setAttribute('aria-pressed', 'true');
+        current = emoji;
+        syncSelection();
         preview.textContent = emoji;
         onSelect(emoji);
+        closePopover(true);
       });
       container.appendChild(button);
     });
-    preview.textContent = selected;
+    preview.textContent = current;
+
+    function syncSelection () {
+      var options = container.querySelectorAll('.avatar-option');
+      for (var i = 0; i < options.length; i++) {
+        options[i].setAttribute('aria-pressed', String(options[i].textContent === current));
+      }
+    }
+
+    function isOpen () {
+      return container.classList.contains('open');
+    }
+
+    function closePopover (restoreFocus) {
+      if (!isOpen()) return;
+      container.classList.remove('open');
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger.focus();
+    }
+
+    trigger.addEventListener('click', function () {
+      if (isOpen()) {
+        closePopover(true);
+        return;
+      }
+      container.classList.add('open');
+      trigger.setAttribute('aria-expanded', 'true');
+      var active = container.querySelector('.avatar-option[aria-pressed="true"]');
+      if (active) active.focus({ preventScroll: true });
+    });
+
+    // 在页面任意位置按下鼠标：落在面板和头像按钮之外就收起，并且不拦截这次点击
+    document.addEventListener('pointerdown', function (event) {
+      if (!isOpen()) return;
+      var target = event.target;
+      if (target === trigger || trigger.contains(target) || container.contains(target)) return;
+      closePopover(false);
+    });
+    container.addEventListener('focusout', function (event) {
+      var next = event.relatedTarget;
+      if (next === trigger || (next && next.nodeType === 1 && container.contains(next))) return;
+      closePopover(false);
+    });
+
+    return { close: function () { closePopover(false); } };
   }
 
-  buildAvatarPicker(el.hostAvatarPicker, el.hostAvatar, state.hostAvatar, function (emoji) {
-    state.hostAvatar = emoji;
-  });
-  buildAvatarPicker(el.joinAvatarPicker, el.joinAvatar, state.joinAvatar, function (emoji) {
-    state.joinAvatar = emoji;
-  });
+  var avatarPickers = [
+    buildAvatarPicker(el.hostAvatarPicker, el.hostAvatar, state.hostAvatar, function (emoji) {
+      state.hostAvatar = emoji;
+    }, el.hostAvatarBtn),
+    buildAvatarPicker(el.joinAvatarPicker, el.joinAvatar, state.joinAvatar, function (emoji) {
+      state.joinAvatar = emoji;
+    }, el.joinAvatarBtn)
+  ];
+
+  function closeAvatarPickers () {
+    avatarPickers.forEach(function (picker) { picker.close(); });
+  }
 
   /* ===== 密码显示切换 ===== */
 
@@ -201,6 +260,22 @@
       button.classList.toggle('on', reveal);
       button.setAttribute('aria-label', reveal ? '隐藏密码' : '显示密码');
       input.focus();
+    });
+  });
+
+  // 设置页的输入框里按回车等同于点击底部主按钮；输入法组词过程中的回车不算
+  function submitOnEnter (event) {
+    if (event.key !== 'Enter') return;
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    this.click();
+  }
+
+  [[el.btnStartHost, [el.hostNickname, el.hostPassword, el.hostPort]],
+    [el.btnJoin, [el.joinNickname, el.joinIp, el.joinPort, el.joinPassword]]].forEach(function (pair) {
+    var button = pair[0];
+    pair[1].forEach(function (input) {
+      input.addEventListener('keydown', submitOnEnter.bind(button));
     });
   });
 
@@ -255,49 +330,81 @@
 
   /* ===== 加入协作：局域网发现 ===== */
 
-  function discoveryState (kind, text) {
+  function discoveryState (kind, title, hint, actionLabel, action) {
     el.discoveryList.textContent = '';
     var box = document.createElement('div');
-    box.className = 'discovery-state';
-    if (kind === 'loading') {
-      var spinner = document.createElement('span');
-      spinner.className = 'spinner';
-      box.appendChild(spinner);
-    } else {
-      var glyph = document.createElement('span');
-      glyph.className = 'glyph';
-      glyph.innerHTML = kind === 'error'
-        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-          'stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/>' +
-          '<line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
-        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-          'stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/>' +
-          '<line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
-      box.appendChild(glyph);
+    box.className = 'discovery-state ' + kind;
+
+    var glyph = document.createElement('span');
+    glyph.className = 'glyph';
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.innerHTML = STATE_ICONS[kind] || STATE_ICONS.empty;
+    box.appendChild(glyph);
+
+    var titleNode = document.createElement('div');
+    titleNode.className = 'state-title';
+    titleNode.textContent = title;
+    box.appendChild(titleNode);
+
+    if (hint) {
+      var hintNode = document.createElement('div');
+      hintNode.className = 'state-hint';
+      hintNode.textContent = hint;
+      box.appendChild(hintNode);
     }
-    var label = document.createElement('span');
-    label.textContent = text;
-    box.appendChild(label);
+
+    if (actionLabel) {
+      var actions = document.createElement('div');
+      actions.className = 'state-actions';
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip-btn lg';
+      button.textContent = actionLabel;
+      button.addEventListener('click', action);
+      actions.appendChild(button);
+      box.appendChild(actions);
+    }
+
     el.discoveryList.appendChild(box);
   }
 
-  var ARROW_ICONS = '<svg class="icon-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-    'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
-    '<polyline points="9 18 15 12 9 6"/></svg>' +
-    '<svg class="icon-selected" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-    'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
-    '<polyline points="20 6 9 17 4 12"/></svg>';
+  // 没搜到房间时，把「连接信息」卡里的地址输入框带进视野并聚焦
+  function focusJoinAddress () {
+    el.joinIp.closest('.card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    el.joinIp.focus({ preventScroll: true });
+  }
+
+  var STATE_ICONS = {
+    // 断网的图标：表示局域网里没有发现房间
+    empty: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/>' +
+      '<path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/>' +
+      '<path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/>' +
+      '<path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/>' +
+      '<path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
+    loading: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/>' +
+      '<path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>' +
+      '<line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
+    error: ERROR_ICON,
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" ' +
+      'stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+  };
 
   function renderDiscovery (sessions) {
     if (!sessions || !sessions.length) {
-      discoveryState('empty', '没有找到协作房间。确认主机已发起协作、端口一致、防火墙已放行 NeoWarp，或在下面手动填写地址。');
+      discoveryState('empty', '没有找到附近的协作房间',
+        '请确认主机已发起协作、端口一致、防火墙已放行 NeoWarp。',
+        '手动填写地址', focusJoinAddress);
       return;
     }
     el.discoveryList.textContent = '';
-    sessions.forEach(function (session) {
+    sessions.forEach(function (session, index) {
       var item = document.createElement('button');
       item.type = 'button';
       item.className = 'discovery-item';
+      // 用序号错开入场动画；房间很多时后面的不再继续累加延迟
+      item.style.setProperty('--i', String(Math.min(index, 6)));
       item.setAttribute('aria-pressed', 'false');
 
       var avatar = document.createElement('div');
@@ -315,9 +422,10 @@
       main.appendChild(name);
       main.appendChild(meta);
 
-      var check = document.createElement('div');
+      var check = document.createElement('span');
       check.className = 'check';
-      check.innerHTML = ARROW_ICONS;
+      check.setAttribute('aria-hidden', 'true');
+      check.innerHTML = STATE_ICONS.check;
 
       item.appendChild(avatar);
       item.appendChild(main);
@@ -332,9 +440,9 @@
         el.joinIp.value = session.ip;
         el.joinPort.value = session.port;
         setError(el.joinError, '');
-        // 先把「手动填写」整卡滚进视野，再聚焦密码框；直接 focus 会让滚动
-        // 容器跳到只露出输入行，把上面的房间列表顶出画面。
-        el.joinPassword.closest('.card').scrollIntoView({ behavior: 'smooth', block: 'end' });
+        // 密码框不在视野内时先把整张卡滚进来，再聚焦密码框；直接 focus 会让
+        // 滚动容器跳到只露出输入行。卡片已经在视野内时 nearest 不会产生多余滚动。
+        el.joinPassword.closest('.card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         el.joinPassword.focus({ preventScroll: true });
         toast('已选择「' + name.textContent + '」，请输入房间密码');
       });
@@ -348,17 +456,19 @@
     state.scanning = true;
     el.btnRefresh.disabled = true;
     el.btnRefresh.classList.add('spinning');
-    discoveryState('loading', '正在搜索局域网中的协作房间…');
+    el.viewJoin.classList.add('scanning');
+    discoveryState('loading', '正在搜索附近的协作房间…');
     Preload.discoverSessions(parseInt(el.joinPort.value, 10) || 8080).then(function (result) {
       if (result && result.success) {
         renderDiscovery(result.sessions);
       } else {
-        discoveryState('error', '搜索失败，请重新搜索或在下面手动填写地址。');
+        discoveryState('error', '搜索失败', '请重新搜索，或手动填写地址加入。', '重新搜索', runDiscovery);
       }
     }).catch(function () {
-      discoveryState('error', '搜索失败，请重新搜索或在下面手动填写地址。');
+      discoveryState('error', '搜索失败', '请重新搜索，或手动填写地址加入。', '重新搜索', runDiscovery);
     }).then(function () {
       state.scanning = false;
+      el.viewJoin.classList.remove('scanning');
       el.btnRefresh.disabled = false;
       el.btnRefresh.classList.remove('spinning');
     });
@@ -650,6 +760,8 @@
     if (event.key !== 'Escape') return;
     if (el.modal.classList.contains('open')) {
       closeModal(false);
+    } else if (document.querySelector('.avatar-popover.open')) {
+      closeAvatarPickers();
     } else if (el.membersPanel.classList.contains('open')) {
       toggleMembers(false);
     }

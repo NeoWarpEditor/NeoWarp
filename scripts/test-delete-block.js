@@ -8,12 +8,17 @@
  *      （vm 的 Blocks.deleteBlock 是递归删除，直接调用会吞掉整条链）
  *   2. with_children 删除链中间块：这一块及其后面的全部移除
  *   3. block_only 删除 C 形块：body 顶替被删块的位置并接上原 next
- *   4. block_only 删除 if_else：else 分支接在 body 末尾
+ *   4. only（旧名 block_only）删除 if_else：必须用 keepBranch 指定保留哪个分支，
+ *      另一个分支随积木一起删除（以前会把两个分支依次接在一起）
  *   5. block_only 删除 hat/顶层块：下一块提升为新的顶层块
  *   6. block_only 删除输入槽 reporter：槽恢复默认 shadow，语句链不受影响
  *   7. 真实 block id 直接作为 targetId（get_sprite_scripts 的返回值）也能删
  *   8. contextMapping tid 是标准路径
  *   9. 没有任何悬空指针残留：parent.next / SUBSTACK / 输入槽引用全部指向存在的块
+ *  10. 不写 mode（默认 with_body）：只删除本块及其内部，下方的积木保留
+ *  11. 默认模式删除 C 形积木：内部一起删除，下方的积木保留
+ *  12. 默认模式删除循环内部的第一块积木：循环内的下一块接回循环
+ *  13. rest（旧名 with_children）：连同下方的全部积木一起删除
  *
  *   node scripts/test-delete-block.js
  */
@@ -33,7 +38,7 @@ function loadHelpers () {
   const cut = src.indexOf('const DesktopHOC = function');
   if (cut < 0) throw new Error('DesktopHOC marker not found');
   const head = src.slice(0, cut);
-  const names = ['parseScratchDSL', 'validateParsedScript', 'buildScriptBlocks'];
+  const names = ['parseScratchDSL', 'validateParsedScript', 'buildScriptBlocks', 'blockIdOfTid'];
   const stripped = head
     .replace(/^import[\s\S]*?;$/gm, '')
     .replace(/^const \{[\s\S]*?\} = require\([^)]*\);$/gm, '')
@@ -109,8 +114,8 @@ function findBlock (target, opcode) {
 function runDelete (vm, mapping, op) {
   const opResults = [];
   // eslint-disable-next-line no-new-func
-  const factory = new Function('vm', 'contextMapping', 'opResults', 'op', 'opIdx', DELETE_EXECUTOR);
-  factory(vm, mapping || {}, opResults, op, 0);
+  const factory = new Function('vm', 'contextMapping', 'opResults', 'op', 'opIdx', 'blockIdOfTid', DELETE_EXECUTOR);
+  factory(vm, mapping || {}, opResults, op, 0, H.blockIdOfTid);
   return opResults[0];
 }
 
@@ -202,29 +207,147 @@ function assertNoDanglingRefs (target, label) {
   assertNoDanglingRefs(target, '3 无悬空引用');
 }
 
-// 4. block_only：删除 if_else，else 分支接在 body 末尾
-{
-  const { vm, target } = makeTarget();
-  buildScript(target,
-    'event_whenflagclicked\ncontrol_if_else (operator_gt (sensing_timer) 5)\n  looks_say "a"\nelse\n  looks_say "b"\nlooks_nextcostume');
-  const res = runDelete(vm, null, {
-    type: 'delete_block', targetId: findBlock(target, 'control_if_else'), mode: 'block_only'
-  });
+/** 从顶层块开始沿 next 链收集 opcode */
+function chainOf (target) {
   const all = target.blocks._blocks;
-  const sayA = Object.keys(all).find(id => all[id].opcode === 'looks_say' && all[id].parent === Object.keys(all).find(x => all[x].topLevel));
-  check('4 删除成功', res && res.success, JSON.stringify(res));
-  // 重连结构：flag → sayA → sayB → nextcostume 一条链
-  let chain = [];
+  const chain = [];
   let cursor = Object.keys(all).find(id => all[id].topLevel);
   let guard = 0;
   while (cursor && guard++ < 50) {
     chain.push(all[cursor].opcode);
     cursor = all[cursor].next;
   }
-  check('4 删除后是一条完整链',
-    JSON.stringify(chain) === JSON.stringify(['event_whenflagclicked', 'looks_say', 'looks_say', 'looks_nextcostume']),
-    JSON.stringify(chain));
-  assertNoDanglingRefs(target, '4 无悬空引用');
+  return chain;
+}
+
+/** 某个 opcode 的积木里 text 影子块的文字（用于区分内容相同的多块积木） */
+function textOf (target, opcode) {
+  const all = target.blocks._blocks;
+  const id = Object.keys(all).find(key => all[key].opcode === opcode);
+  const block = all[id];
+  const input = block && block.inputs && block.inputs.MESSAGE;
+  const shadow = input && all[input.block];
+  return shadow && shadow.fields && shadow.fields.TEXT ? String(shadow.fields.TEXT.value) : null;
+}
+
+// 4. block_only（only）删除 if_else：必须用 keepBranch 指定保留哪个分支，另一个分支随之删除。
+//    以前不指定时会把 else 分支接在 if 分支后面，两个分支都变成无条件执行。
+{
+  const dsl = 'event_whenflagclicked\ncontrol_if_else (operator_gt (sensing_timer) 5)\n  looks_say "a"\nelse\n  looks_say "b"\nlooks_nextcostume';
+  {
+    const { vm, target } = makeTarget();
+    buildScript(target, dsl);
+    const res = runDelete(vm, null, {
+      type: 'delete_block', targetId: findBlock(target, 'control_if_else'), mode: 'block_only'
+    });
+    check('4a 不指定 keepBranch 时拒绝', res && res.success === false && /keepBranch/.test(res.error || ''),
+      JSON.stringify(res));
+    check('4a 被拒绝时工程没有变化', JSON.stringify(chainOf(target)) === JSON.stringify(['event_whenflagclicked', 'control_if_else', 'looks_nextcostume']));
+    assertNoDanglingRefs(target, '4a 无悬空引用');
+  }
+  {
+    const { vm, target } = makeTarget();
+    buildScript(target, dsl);
+    const res = runDelete(vm, null, {
+      type: 'delete_block', targetId: findBlock(target, 'control_if_else'), mode: 'only', keepBranch: 'if'
+    });
+    check('4b 保留 if 分支：删除成功', res && res.success, JSON.stringify(res));
+    check('4b 保留 if 分支：if 分支顶替位置，else 分支被删除',
+      JSON.stringify(chainOf(target)) === JSON.stringify(['event_whenflagclicked', 'looks_say', 'looks_nextcostume']));
+    check('4b 剩下的是 if 分支里的积木', textOf(target, 'looks_say') === 'a', textOf(target, 'looks_say'));
+    assertNoDanglingRefs(target, '4b 无悬空引用');
+  }
+  {
+    const { vm, target } = makeTarget();
+    buildScript(target, dsl);
+    const res = runDelete(vm, null, {
+      type: 'delete_block', targetId: findBlock(target, 'control_if_else'), mode: 'only', keepBranch: 'else'
+    });
+    check('4c 保留 else 分支：删除成功', res && res.success, JSON.stringify(res));
+    check('4c 保留 else 分支：else 分支顶替位置，if 分支被删除',
+      JSON.stringify(chainOf(target)) === JSON.stringify(['event_whenflagclicked', 'looks_say', 'looks_nextcostume']));
+    check('4c 剩下的是 else 分支里的积木', textOf(target, 'looks_say') === 'b', textOf(target, 'looks_say'));
+    assertNoDanglingRefs(target, '4c 无悬空引用');
+  }
+  {
+    // 只有一个分支的 if：没有歧义，不需要 keepBranch
+    const { vm, target } = makeTarget();
+    buildScript(target, 'event_whenflagclicked\ncontrol_if_else (sensing_mousedown)\n  looks_say "a"\nlooks_nextcostume');
+    const res = runDelete(vm, null, {
+      type: 'delete_block', targetId: findBlock(target, 'control_if_else'), mode: 'only'
+    });
+    check('4d 只有一个分支时不需要 keepBranch', res && res.success, JSON.stringify(res));
+    check('4d 只有一个分支时 body 顶替位置',
+      JSON.stringify(chainOf(target)) === JSON.stringify(['event_whenflagclicked', 'looks_say', 'looks_nextcostume']));
+    assertNoDanglingRefs(target, '4d 无悬空引用');
+  }
+}
+
+// 10. 不写 mode（默认 with_body）：删除中间的一块积木，下方的积木保留
+{
+  const { vm, target } = makeTarget();
+  buildScript(target, 'event_whenflagclicked\nlooks_say "one"\ncontrol_wait 1\nlooks_say "two"\nlooks_say "three"');
+  const waitId = findBlock(target, 'control_wait');
+  const sayOneId = Object.keys(target.blocks._blocks).find(id => {
+    const b = target.blocks._blocks[id];
+    const input = b.opcode === 'looks_say' && b.inputs.MESSAGE;
+    const shadow = input && target.blocks._blocks[input.block];
+    return shadow && String(shadow.fields.TEXT.value) === 'one';
+  });
+  const res = runDelete(vm, null, { type: 'delete_block', targetId: waitId });
+  check('10 默认模式删除成功，模式记为 with_body', res && res.success && res.mode === 'with_body', JSON.stringify(res));
+  check('10 只删除了这一块积木',
+    JSON.stringify(chainOf(target)) === JSON.stringify(['event_whenflagclicked', 'looks_say', 'looks_say', 'looks_say']),
+    JSON.stringify(chainOf(target)));
+  const sayOne = target.blocks.getBlock(sayOneId);
+  const sayTwo = sayOne && target.blocks.getBlock(sayOne.next);
+  check('10 前一块接到后一块', !!sayTwo && sayTwo.opcode === 'looks_say' && sayTwo.parent === sayOneId &&
+    sayTwo.inputs && String(target.blocks._blocks[sayTwo.inputs.MESSAGE.block].fields.TEXT.value) === 'two',
+    JSON.stringify(chainOf(target)));
+  assertNoDanglingRefs(target, '10 无悬空引用');
+}
+
+// 11. 默认模式删除 C 形积木：积木及其内部一起删除，下方的积木保留
+{
+  const { vm, target } = makeTarget();
+  buildScript(target,
+    'event_whenflagclicked\ncontrol_repeat 10\n  motion_movesteps 10\n  looks_say "in"\nlooks_say "after"');
+  const res = runDelete(vm, null, { type: 'delete_block', targetId: findBlock(target, 'control_repeat') });
+  check('11 删除成功', res && res.success, JSON.stringify(res));
+  check('11 循环及其内部的积木被删除，下方的积木保留',
+    JSON.stringify(chainOf(target)) === JSON.stringify(['event_whenflagclicked', 'looks_say']) &&
+    !findBlock(target, 'motion_movesteps'),
+    JSON.stringify(chainOf(target)));
+  assertNoDanglingRefs(target, '11 无悬空引用');
+}
+
+// 12. 默认模式删除循环里的第一块积木：循环内的下一块接上，脚本其余部分不变
+{
+  const { vm, target } = makeTarget();
+  buildScript(target,
+    'event_whenflagclicked\ncontrol_forever\n  motion_movesteps 10\n  looks_say "in"\nlooks_say "after"');
+  const loopId = findBlock(target, 'control_forever');
+  const res = runDelete(vm, null, { type: 'delete_block', targetId: findBlock(target, 'motion_movesteps') });
+  const loop = target.blocks.getBlock(loopId);
+  check('12 删除成功', res && res.success, JSON.stringify(res));
+  check('12 循环内部只剩后面那块积木，并接回循环',
+    loop && loop.inputs.SUBSTACK && loop.inputs.SUBSTACK.block === findBlock(target, 'looks_say') &&
+    target.blocks.getBlock(findBlock(target, 'looks_say')).parent === loopId);
+  check('12 循环下方的积木不变',
+    loop && loop.next && target.blocks.getBlock(loop.next).opcode === 'looks_say');
+  assertNoDanglingRefs(target, '12 无悬空引用');
+}
+
+// 13. 旧名称继续可用：rest 与旧的 with_children 行为相同
+{
+  const { vm, target } = makeTarget();
+  buildScript(target, 'event_whenflagclicked\nlooks_say "one"\ncontrol_wait 1\nlooks_say "two"');
+  const res = runDelete(vm, null, { type: 'delete_block', targetId: findBlock(target, 'control_wait'), mode: 'rest' });
+  check('13 rest 删除成功', res && res.success && res.mode === 'rest', JSON.stringify(res));
+  check('13 rest 连同下方的积木一起删除',
+    JSON.stringify(chainOf(target)) === JSON.stringify(['event_whenflagclicked', 'looks_say']),
+    JSON.stringify(chainOf(target)));
+  assertNoDanglingRefs(target, '13 无悬空引用');
 }
 
 // 5. block_only：删除 hat，下一块提升为新的顶层块

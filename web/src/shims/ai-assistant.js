@@ -65,9 +65,10 @@
 
   var AiAssistantPreload = {
     /* ------------------------ 工程读写 ------------------------ */
+    // 与桌面版一致：只要工程快照（带编号的 DSL）和扩展积木词典，不要整份工程 JSON
     getProjectCode: function () {
       return rpc.isAvailable()
-        ? rpc.call('editor', 'getProjectCode', [], 60000).catch(function () { return null; })
+        ? rpc.call('editor', 'getProjectCode', [{ snapshotOnly: true }], 60000).catch(function () { return null; })
         : Promise.resolve(null);
     },
 

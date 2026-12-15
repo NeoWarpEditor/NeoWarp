@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld('DetachedStagePreload', {
   onDimensions: (callback) => {
     dimensionsCallback = callback;
   },
+  // 舞台在分离窗口里实际占用的屏幕像素数；编辑器按这个尺寸出图
+  sendFrameSize: (size) => {
+    ipcRenderer.send('detached-stage-resize', size);
+  },
   sendInput: (inputData) => {
     ipcRenderer.send('detached-stage-input', inputData);
   },
@@ -22,9 +26,9 @@ contextBridge.exposeInMainWorld('DetachedStagePreload', {
   }
 });
 
-ipcRenderer.on('stage-frame', (event, dataURL) => {
+ipcRenderer.on('stage-frame', (event, frame) => {
   if (frameCallback) {
-    frameCallback(dataURL);
+    frameCallback(frame);
   }
 });
 

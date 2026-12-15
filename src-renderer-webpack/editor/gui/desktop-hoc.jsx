@@ -53,6 +53,10 @@ let mountedOnce = false;
 let isStageDetached = false;
 let frameStreamingActive = false;
 let frameAnimationId = null;
+// 分离舞台里舞台实际占用的屏幕像素数；还没收到时，按编辑器舞台画布现有的像素数出图
+let stageFrameTarget = null;
+// 单帧画面的最大边长（像素），与主进程 src-main/windows/editor.js 里的上限一致
+const MAX_STAGE_FRAME_SIDE = 4096;
 let aiListenersRegistered = false;
 // SOLO：后台编辑器把舞台画面流转发给 SOLO 窗口的开关（独立于 detach 舞台）
 let soloStreamActive = false;
@@ -61,10 +65,12 @@ let soloStreamTimer = null;
 /**
  * 初始工程加载完成信号（成功/失败/取消都算结束）：主进程在收到信号前
  * 不派发读工程请求、AI 工具与导出保存，避免读到/改到加载中的空 VM。
+ * 加载失败时带上 {failed: true, error}：主进程据此拒绝保存和 AI 的修改，
+ * 否则 VM 里的默认/空工程会被写回用户的源文件。
  */
-const notifyProjectLoadComplete = () => {
+const notifyProjectLoadComplete = (detail) => {
   if (typeof EditorPreload.sendProjectLoadComplete === 'function') {
-    EditorPreload.sendProjectLoadComplete();
+    EditorPreload.sendProjectLoadComplete(detail);
   }
 };
 
@@ -339,8 +345,9 @@ const handleDetachStage = (vm) => {
   let stageHeight = 360;
   try {
     if (vm && vm.runtime && vm.runtime.renderer) {
-      stageWidth = vm.runtime.renderer._width || stageWidth;
-      stageHeight = vm.runtime.renderer._height || stageHeight;
+      const nativeSize = vm.runtime.renderer.getNativeSize();
+      stageWidth = nativeSize[0] || stageWidth;
+      stageHeight = nativeSize[1] || stageHeight;
     }
   } catch (e) {
     // ignore - fall back to defaults
@@ -372,26 +379,265 @@ const handleClickLeaveCollaboration = () => {
   EditorPreload.leaveCollaboration();
 };
 
+/**
+ * 分离舞台这一帧应有的像素数：舞台在分离窗口里占用的屏幕像素数。
+ *
+ * 还没有收到分离窗口的尺寸时返回 null，此时按编辑器画布现有的像素数出图。
+ * 目标尺寸的宽高比必须与舞台一致，否则画面会被拉伸变形；对不上时同样返回 null，
+ * 分离窗口会根据帧里附带的舞台尺寸纠正布局，之后就能按目标尺寸出图。
+ *
+ * @param {object} renderer scratch-render 的渲染器
+ * @returns {?{width: number, height: number}}
+ */
+const getStageFrameSize = (renderer) => {
+  const target = stageFrameTarget;
+  if (!(target && target.width > 0 && target.height > 0)) return null;
+  const width = Math.min(Math.round(target.width), MAX_STAGE_FRAME_SIDE);
+  const height = Math.min(Math.round(target.height), MAX_STAGE_FRAME_SIDE);
+  const aspect = renderer.canvas.width / renderer.canvas.height;
+  if (Math.abs(width / height - aspect) >= aspect * 0.005) return null;
+  return {width, height};
+};
+
+// 为分离舞台准备的离屏缓冲区：按分离窗口的尺寸分配，尺寸变化时重新分配
+let stageFrameBuffer = null;
+
+/**
+ * 能否把舞台画到离屏缓冲区。这要用到 scratch-render 的几个内部成员；如果将来它的
+ * 内部结构变了，这里会返回 false，出帧改走只用公开接口的后备方式。
+ *
+ * @param {object} renderer scratch-render 的渲染器
+ * @returns {boolean}
+ */
+const canRenderStageOffscreen = (renderer) => {
+  const api = renderer.exports;
+  return Boolean(api && api.twgl && api.ShaderManager && api.ShaderManager.DRAW_MODE &&
+    typeof renderer._doExitDrawRegion === 'function' &&
+    typeof renderer._drawThese === 'function' &&
+    Array.isArray(renderer._drawList) &&
+    renderer._projection &&
+    Array.isArray(renderer._backgroundColor4f));
+};
+
+const releaseStageFrameBuffer = () => {
+  if (!stageFrameBuffer) return;
+  const {gl, info} = stageFrameBuffer;
+  gl.deleteFramebuffer(info.framebuffer);
+  gl.deleteTexture(info.attachments[0]);
+  stageFrameBuffer = null;
+};
+
+const getStageFrameBuffer = (renderer, width, height) => {
+  if (stageFrameBuffer && (stageFrameBuffer.renderer !== renderer ||
+      stageFrameBuffer.width !== width || stageFrameBuffer.height !== height)) {
+    releaseStageFrameBuffer();
+  }
+  if (!stageFrameBuffer) {
+    const gl = renderer.gl;
+    const info = renderer.exports.twgl.createFramebufferInfo(gl, [{
+      format: gl.RGBA,
+      type: gl.UNSIGNED_BYTE,
+      min: gl.NEAREST,
+      mag: gl.NEAREST,
+      wrap: gl.CLAMP_TO_EDGE
+    }], width, height);
+    stageFrameBuffer = {renderer, gl, info, width, height};
+  }
+  return stageFrameBuffer.info;
+};
+
+/**
+ * 把舞台画到离屏缓冲区并读回像素，编辑器自己的画布不受影响。
+ * 绘制步骤与 RenderWebGL.draw() 相同，只是绘制目标不同。
+ *
+ * @param {object} vm
+ * @param {{width: number, height: number}} size 这一帧的像素数
+ * @returns {?object} {width, height, pixels, stageWidth, stageHeight}
+ */
+const captureStageFrameOffscreen = (vm, size) => {
+  const renderer = vm.runtime.renderer;
+  const gl = renderer.gl;
+  const background = renderer._backgroundColor4f;
+  const framebuffer = getStageFrameBuffer(renderer, size.width, size.height).framebuffer;
+  try {
+    renderer._doExitDrawRegion();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.viewport(0, 0, size.width, size.height);
+    gl.clearColor(background[0], background[1], background[2], background[3]);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    renderer._drawThese(renderer._drawList, renderer.exports.ShaderManager.DRAW_MODE.default, renderer._projection, {
+      framebufferWidth: size.width,
+      framebufferHeight: size.height
+    });
+    const pixels = new Uint8Array(size.width * size.height * 4);
+    gl.readPixels(0, 0, size.width, size.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const nativeSize = renderer.getNativeSize();
+    return {
+      width: size.width,
+      height: size.height,
+      pixels,
+      stageWidth: nativeSize[0],
+      stageHeight: nativeSize[1]
+    };
+  } finally {
+    // 把绘制目标换回编辑器自己的画布
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, renderer.canvas.width, renderer.canvas.height);
+  }
+};
+
+/**
+ * 后备的出图方式：只用渲染器的公开接口。
+ *
+ * 把画布的像素数临时改成目标尺寸，重绘并读回，再立刻改回去。整个过程在一次同步调用里
+ * 完成，中间状态不会被显示。每帧都要重新分配绘图缓冲区，明显慢于离屏方式，
+ * 所以只在离屏方式不可用时使用。
+ *
+ * 这里不调用 renderer.resize()：它会连带调整画笔图层的分辨率，把已有的画笔内容反复
+ * 重采样，而这里只需要改变画布的像素数。
+ *
+ * @param {object} vm
+ * @param {{width: number, height: number}} size 这一帧的像素数
+ * @returns {?object} {width, height, pixels, stageWidth, stageHeight}
+ */
+const captureStageFrameViaCanvas = (vm, size) => {
+  const renderer = vm.runtime.renderer;
+  const gl = renderer.gl;
+  const canvas = renderer.canvas;
+  const originalWidth = canvas.width;
+  const originalHeight = canvas.height;
+  const resize = size.width !== originalWidth || size.height !== originalHeight;
+  try {
+    if (resize) {
+      canvas.width = size.width;
+      canvas.height = size.height;
+    }
+    renderer.dirty = true;
+    renderer.draw();
+    const pixels = new Uint8Array(size.width * size.height * 4);
+    gl.readPixels(0, 0, size.width, size.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const nativeSize = renderer.getNativeSize();
+    return {
+      width: size.width,
+      height: size.height,
+      pixels,
+      stageWidth: nativeSize[0],
+      stageHeight: nativeSize[1]
+    };
+  } finally {
+    if (resize) {
+      canvas.width = originalWidth;
+      canvas.height = originalHeight;
+      renderer.dirty = true;
+      renderer.draw();
+    }
+  }
+};
+
+/**
+ * 渲染一帧舞台画面并读回像素，供分离舞台窗口显示。
+ *
+ * scratch-render 只会把舞台画到它自己的画布上，而画布的像素数取决于舞台在编辑器里的
+ * 显示大小，直接截图的话分辨率跟不上分离窗口，所以这里按分离窗口的尺寸另外渲染一帧。
+ *
+ * pixels 是 RGBA，第一行对应画面最底部（WebGL readPixels 的行序）。舞台背景是不透明的，
+ * 所以这些像素不需要做透明度换算，可以直接交给 2D 画布显示。
+ *
+ * @param {object} vm
+ * @returns {?object} {width, height, pixels, stageWidth, stageHeight}
+ */
+const captureStageFrame = (vm) => {
+  const renderer = vm && vm.runtime && vm.runtime.renderer;
+  if (!renderer || typeof renderer.draw !== 'function') return null;
+  const gl = renderer.gl;
+  const canvas = renderer.canvas;
+  if (!gl || !canvas || canvas.width < 1 || canvas.height < 1) return null;
+
+  const size = getStageFrameSize(renderer) || {width: canvas.width, height: canvas.height};
+  if (canRenderStageOffscreen(renderer)) {
+    return captureStageFrameOffscreen(vm, size);
+  }
+  return captureStageFrameViaCanvas(vm, size);
+};
+
+/**
+ * 观察舞台是否被重新绘制过。虚拟机每次因为画面有变化而重绘舞台时都会调用
+ * renderer.draw()，这里给它计数，出帧时据此判断要不要重新出图。
+ */
+let drawCountRenderer = null;
+let stageDrawCount = 0;
+
+const trackStageDraws = (renderer) => {
+  if (drawCountRenderer === renderer) return;
+  stopTrackingStageDraws();
+  const originalDraw = renderer.draw;
+  renderer.draw = function () {
+    // 画面没有变化时 draw() 会直接返回，不算一次重绘
+    const shouldDraw = this.dirty;
+    const result = originalDraw.apply(this, arguments);
+    if (shouldDraw) stageDrawCount++;
+    return result;
+  };
+  drawCountRenderer = renderer;
+};
+
+// 撤销计数，让 renderer.draw 恢复为原型上的方法
+const stopTrackingStageDraws = () => {
+  if (!drawCountRenderer) return;
+  delete drawCountRenderer.draw;
+  drawCountRenderer = null;
+};
+
+// 分离舞台相邻两次出图的最短间隔：最快约每秒 30 帧，最慢不低于每秒 10 帧
+const STAGE_FRAME_MIN_INTERVAL = 33;
+const STAGE_FRAME_MAX_INTERVAL = 100;
+// 出图（主要是把像素从显卡读回内存）要占用编辑器的主线程，画面越大越慢。
+// 让出图在每轮出图周期里占的时间不到三成，与旧做法相当；读回较慢的机器上会自动降低出帧频率，
+// 而不是拖慢编辑器本身
+const STAGE_FRAME_INTERVAL_FACTOR = 3.5;
+
 const startFrameStreaming = (vm) => {
   if (frameStreamingActive) return;
   frameStreamingActive = true;
 
+  let lastFrame = null; // 上一帧发出时对应的显示尺寸、时间和舞台重绘次数
+  let errorReported = false;
+  let averageCaptureTime = null; // 最近几次出图耗时的平均值
   const streamFrame = () => {
     if (!frameStreamingActive || !isStageDetached) return;
+    const started = Date.now();
     try {
-      if (vm.renderer && vm.renderer.requestSnapshot) {
-        // Use the renderer's built-in snapshot API
-        // This properly handles preserveDrawingBuffer and renders the frame
-        vm.renderer.requestSnapshot((dataURL) => {
-          if (frameStreamingActive && isStageDetached) {
-            EditorPreload.sendStageFrame(dataURL);
-          }
-        });
+      const renderer = vm.runtime && vm.runtime.renderer;
+      if (renderer && typeof renderer.draw === 'function') {
+        trackStageDraws(renderer);
+      }
+      const targetKey = stageFrameTarget ? `${stageFrameTarget.width}x${stageFrameTarget.height}` : '';
+      // 舞台被重新绘制过（说明画面有变化）、显示尺寸变了，或者距上一帧已超过 1 秒时才需要
+      // 重新出图。不能只看 renderer.dirty：它在虚拟机重绘后就被清除，会漏掉两次出图之间的变化
+      const unchanged = lastFrame && lastFrame.targetKey === targetKey &&
+        lastFrame.draws === stageDrawCount && Date.now() - lastFrame.time < 1000;
+      if (!unchanged) {
+        const frame = captureStageFrame(vm);
+        if (frame) {
+          lastFrame = {targetKey, time: Date.now(), draws: stageDrawCount};
+          EditorPreload.sendStageFrame(frame);
+          // 出图耗时取最近几次的平均值，避免偶发的慢帧引起抖动
+          const elapsed = Date.now() - started;
+          averageCaptureTime = averageCaptureTime === null ? elapsed : (averageCaptureTime * 3 + elapsed) / 4;
+        }
       }
     } catch (e) {
-      // ignore
+      // 出帧失败不影响编辑器本身的运行。只报告第一次，避免每帧刷屏
+      if (!errorReported) {
+        errorReported = true;
+        console.error('Detached stage: failed to capture frame', e);
+      }
     }
-    frameAnimationId = setTimeout(streamFrame, 33);
+    // 以本次检查的开始时刻为基准安排下一次：出图本身花的时间算在周期之内，定时器被页面的
+    // 其他工作耽搁时，出图也不会越等越久
+    const interval = Math.min(STAGE_FRAME_MAX_INTERVAL, Math.max(STAGE_FRAME_MIN_INTERVAL,
+      (averageCaptureTime || 0) * STAGE_FRAME_INTERVAL_FACTOR));
+    frameAnimationId = setTimeout(streamFrame, Math.max(0, started + interval - Date.now()));
   };
   streamFrame();
 };
@@ -402,6 +648,8 @@ const stopFrameStreaming = () => {
     clearTimeout(frameAnimationId);
     frameAnimationId = null;
   }
+  stopTrackingStageDraws();
+  releaseStageFrameBuffer();
 };
 
 /* ── SOLO 舞台画面流 ──
@@ -763,12 +1011,18 @@ const DEFAULT_USERNAME = 'player';
 // 每个 opcode 的参数布局，直接对齐 scratch-blocks 的 args0 定义（顺序、名称、字段/输入类型）。
 // DSL 是位置式的：parseDslLine 产出的 token 按下标落到这里声明的槽位上，所以顺序错一位
 // 就会把值写进相邻参数（例如 data_addtolist 真实顺序是 ITEM,LIST，写成 LIST,ITEM 会把
-// 数字当成列表名）。这张表由 scripts/gen-opcode-schema.js 从 scratch-blocks 生成，勿手改顺序。
+// 数字当成列表名）。这张表由 scripts/gen-opcode-schema.js 从 scratch-blocks 生成，勿手改；
+// 需要调整时改生成器，再执行 node scripts/gen-opcode-schema.js --write 重新写入。
 //   kind: input  普通输入槽，shadow 指明 Scratch 给它的默认影子块类型
 //   kind: field  下拉/变量字段，值直接写进 block.fields
 //   kind: menu   看着像下拉、实际是带菜单影子块的输入槽（可插入 reporter）
 //   bool: true   布尔（六边形）输入，没有影子块
+//   default     从积木区拖出这块积木时该参数的默认值；DSL 省略它时填入这个值，
+//               与用户拖出积木时的表现一致（以前会留下空槽，例如 repeat 不写次数就不执行）
+//   options     固定选项下拉框的全部合法取值；不在其中的值会被校验拒绝，
+//               因为 Scratch 对不认识的选项什么都不做
 //   optionalBody: true  C 形块允许空 body（如单独的 control_stop "all"），不发 empty body 警告
+//   hat: true   hat 积木，只能写在脚本的第一行
 // argument_reporter_* 是自定义积木的参数报告器：VALUE 是字段（参数名），不是输入槽。
 const OPCODE_SCHEMA = {
   argument_reporter_boolean: { args: [{ name: 'VALUE', kind: 'field' }] },
@@ -777,144 +1031,234 @@ const OPCODE_SCHEMA = {
   control_clear_counter: { args: [] },
   control_create_clone_of: { args: [{ name: 'CLONE_OPTION', kind: 'menu', shadow: 'control_create_clone_of_menu', menuField: 'CLONE_OPTION' }] },
   control_delete_this_clone: { args: [] },
-  control_for_each: { args: [{ name: 'VARIABLE', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'math_whole_number' }], substack: true },
+  control_for_each: { args: [{ name: 'VARIABLE', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'math_whole_number', default: 10 }], substack: true },
   control_forever: { args: [], substack: true },
   control_get_counter: { args: [] },
   control_if: { args: [{ name: 'CONDITION', kind: 'input', bool: true }], substack: true },
   control_if_else: { args: [{ name: 'CONDITION', kind: 'input', bool: true }], substack: true, substack2: true },
   control_incr_counter: { args: [] },
-  control_repeat: { args: [{ name: 'TIMES', kind: 'input', shadow: 'math_whole_number' }], substack: true },
+  control_repeat: { args: [{ name: 'TIMES', kind: 'input', shadow: 'math_whole_number', default: 10 }], substack: true },
   control_repeat_until: { args: [{ name: 'CONDITION', kind: 'input', bool: true }], substack: true },
-  control_start_as_clone: { args: [] },
-  control_stop: { args: [{ name: 'STOP_OPTION', kind: 'field' }], substack: true, optionalBody: true },
-  control_wait: { args: [{ name: 'DURATION', kind: 'input', shadow: 'math_positive_number' }] },
+  control_start_as_clone: { args: [], hat: true },
+  control_stop: { args: [{ name: 'STOP_OPTION', kind: 'field', default: "all", options: ["all", "this script", "other scripts in sprite"] }], substack: true, optionalBody: true },
+  control_wait: { args: [{ name: 'DURATION', kind: 'input', shadow: 'math_positive_number', default: 1 }] },
   control_wait_until: { args: [{ name: 'CONDITION', kind: 'input', bool: true }] },
   control_while: { args: [{ name: 'CONDITION', kind: 'input', bool: true }], substack: true },
-  data_addtolist: { args: [{ name: 'ITEM', kind: 'input', shadow: 'text' }, { name: 'LIST', kind: 'field' }] },
-  data_changevariableby: { args: [{ name: 'VARIABLE', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'math_number' }] },
+  data_addtolist: { args: [{ name: 'ITEM', kind: 'input', shadow: 'text', default: "thing" }, { name: 'LIST', kind: 'field' }] },
+  data_changevariableby: { args: [{ name: 'VARIABLE', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'math_number', default: 1 }] },
   data_deletealloflist: { args: [{ name: 'LIST', kind: 'field' }] },
-  data_deleteoflist: { args: [{ name: 'INDEX', kind: 'input', shadow: 'math_integer' }, { name: 'LIST', kind: 'field' }] },
+  data_deleteoflist: { args: [{ name: 'INDEX', kind: 'input', shadow: 'math_integer', default: 1 }, { name: 'LIST', kind: 'field' }] },
   data_hidelist: { args: [{ name: 'LIST', kind: 'field' }] },
   data_hidevariable: { args: [{ name: 'VARIABLE', kind: 'field' }] },
-  data_insertatlist: { args: [{ name: 'ITEM', kind: 'input', shadow: 'text' }, { name: 'INDEX', kind: 'input', shadow: 'math_integer' }, { name: 'LIST', kind: 'field' }] },
-  data_itemnumoflist: { args: [{ name: 'ITEM', kind: 'input', shadow: 'text' }, { name: 'LIST', kind: 'field' }] },
-  data_itemoflist: { args: [{ name: 'INDEX', kind: 'input', shadow: 'math_integer' }, { name: 'LIST', kind: 'field' }] },
+  data_insertatlist: { args: [{ name: 'ITEM', kind: 'input', shadow: 'text', default: "thing" }, { name: 'INDEX', kind: 'input', shadow: 'math_integer', default: 1 }, { name: 'LIST', kind: 'field' }] },
+  data_itemnumoflist: { args: [{ name: 'ITEM', kind: 'input', shadow: 'text', default: "thing" }, { name: 'LIST', kind: 'field' }] },
+  data_itemoflist: { args: [{ name: 'INDEX', kind: 'input', shadow: 'math_integer', default: 1 }, { name: 'LIST', kind: 'field' }] },
   data_lengthoflist: { args: [{ name: 'LIST', kind: 'field' }] },
-  data_listcontainsitem: { args: [{ name: 'LIST', kind: 'field' }, { name: 'ITEM', kind: 'input', shadow: 'text' }] },
-  data_replaceitemoflist: { args: [{ name: 'INDEX', kind: 'input', shadow: 'math_integer' }, { name: 'LIST', kind: 'field' }, { name: 'ITEM', kind: 'input', shadow: 'text' }] },
-  data_setvariableto: { args: [{ name: 'VARIABLE', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'text' }] },
+  data_listcontainsitem: { args: [{ name: 'LIST', kind: 'field' }, { name: 'ITEM', kind: 'input', shadow: 'text', default: "thing" }] },
+  data_replaceitemoflist: { args: [{ name: 'INDEX', kind: 'input', shadow: 'math_integer', default: 1 }, { name: 'LIST', kind: 'field' }, { name: 'ITEM', kind: 'input', shadow: 'text', default: "thing" }] },
+  data_setvariableto: { args: [{ name: 'VARIABLE', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'text', default: 0 }] },
   data_showlist: { args: [{ name: 'LIST', kind: 'field' }] },
   data_showvariable: { args: [{ name: 'VARIABLE', kind: 'field' }] },
   event_broadcast: { args: [{ name: 'BROADCAST_INPUT', kind: 'menu', shadow: 'event_broadcast_menu', menuField: 'BROADCAST_OPTION' }] },
   event_broadcastandwait: { args: [{ name: 'BROADCAST_INPUT', kind: 'menu', shadow: 'event_broadcast_menu', menuField: 'BROADCAST_OPTION' }] },
-  event_whenbackdropswitchesto: { args: [{ name: 'BACKDROP', kind: 'field' }] },
-  event_whenbroadcastreceived: { args: [{ name: 'BROADCAST_OPTION', kind: 'field' }] },
-  event_whenflagclicked: { args: [] },
-  event_whengreaterthan: { args: [{ name: 'WHENGREATERTHANMENU', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'math_number' }] },
-  event_whenkeypressed: { args: [{ name: 'KEY_OPTION', kind: 'field' }] },
-  event_whenstageclicked: { args: [] },
-  event_whenthisspriteclicked: { args: [] },
-  looks_backdropnumbername: { args: [{ name: 'NUMBER_NAME', kind: 'field' }] },
-  looks_changeeffectby: { args: [{ name: 'EFFECT', kind: 'field' }, { name: 'CHANGE', kind: 'input', shadow: 'math_number' }] },
-  looks_changesizeby: { args: [{ name: 'CHANGE', kind: 'input', shadow: 'math_number' }] },
-  looks_changestretchby: { args: [{ name: 'CHANGE', kind: 'input', shadow: 'math_number' }] },
+  event_whenbackdropswitchesto: { args: [{ name: 'BACKDROP', kind: 'field' }], hat: true },
+  event_whenbroadcastreceived: { args: [{ name: 'BROADCAST_OPTION', kind: 'field' }], hat: true },
+  event_whenflagclicked: { args: [], hat: true },
+  event_whengreaterthan: { args: [{ name: 'WHENGREATERTHANMENU', kind: 'field', default: "LOUDNESS", options: ["LOUDNESS", "TIMER"] }, { name: 'VALUE', kind: 'input', shadow: 'math_number', default: 10 }], hat: true },
+  event_whenkeypressed: { args: [{ name: 'KEY_OPTION', kind: 'field', default: "space", options: ["space", "up arrow", "down arrow", "right arrow", "left arrow", "any", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] }], hat: true },
+  event_whenstageclicked: { args: [], hat: true },
+  event_whenthisspriteclicked: { args: [], hat: true },
+  looks_backdropnumbername: { args: [{ name: 'NUMBER_NAME', kind: 'field', default: "number", options: ["number", "name"] }] },
+  looks_changeeffectby: { args: [{ name: 'EFFECT', kind: 'field', default: "COLOR", options: ["COLOR", "FISHEYE", "WHIRL", "PIXELATE", "MOSAIC", "BRIGHTNESS", "GHOST"] }, { name: 'CHANGE', kind: 'input', shadow: 'math_number', default: 10 }] },
+  looks_changesizeby: { args: [{ name: 'CHANGE', kind: 'input', shadow: 'math_number', default: 10 }] },
+  looks_changestretchby: { args: [{ name: 'CHANGE', kind: 'input', shadow: 'math_number', default: 10 }] },
   looks_cleargraphiceffects: { args: [] },
-  looks_costumenumbername: { args: [{ name: 'NUMBER_NAME', kind: 'field' }] },
-  looks_goforwardbackwardlayers: { args: [{ name: 'FORWARD_BACKWARD', kind: 'field' }, { name: 'NUM', kind: 'input', shadow: 'math_integer' }] },
-  looks_gotofrontback: { args: [{ name: 'FRONT_BACK', kind: 'field' }] },
+  looks_costumenumbername: { args: [{ name: 'NUMBER_NAME', kind: 'field', default: "number", options: ["number", "name"] }] },
+  looks_goforwardbackwardlayers: { args: [{ name: 'FORWARD_BACKWARD', kind: 'field', default: "forward", options: ["forward", "backward"] }, { name: 'NUM', kind: 'input', shadow: 'math_integer', default: 1 }] },
+  looks_gotofrontback: { args: [{ name: 'FRONT_BACK', kind: 'field', default: "front", options: ["front", "back"] }] },
   looks_hide: { args: [] },
   looks_nextbackdrop: { args: [] },
   looks_nextcostume: { args: [] },
-  looks_say: { args: [{ name: 'MESSAGE', kind: 'input', shadow: 'text' }] },
-  looks_sayforsecs: { args: [{ name: 'MESSAGE', kind: 'input', shadow: 'text' }, { name: 'SECS', kind: 'input', shadow: 'math_number' }] },
-  looks_seteffectto: { args: [{ name: 'EFFECT', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'math_number' }] },
-  looks_setsizeto: { args: [{ name: 'SIZE', kind: 'input', shadow: 'math_number' }] },
-  looks_setstretchto: { args: [{ name: 'STRETCH', kind: 'input', shadow: 'math_number' }] },
+  looks_say: { args: [{ name: 'MESSAGE', kind: 'input', shadow: 'text', default: "Hello!" }] },
+  looks_sayforsecs: { args: [{ name: 'MESSAGE', kind: 'input', shadow: 'text', default: "Hello!" }, { name: 'SECS', kind: 'input', shadow: 'math_number', default: 2 }] },
+  looks_seteffectto: { args: [{ name: 'EFFECT', kind: 'field', default: "COLOR", options: ["COLOR", "FISHEYE", "WHIRL", "PIXELATE", "MOSAIC", "BRIGHTNESS", "GHOST"] }, { name: 'VALUE', kind: 'input', shadow: 'math_number', default: 10 }] },
+  looks_setsizeto: { args: [{ name: 'SIZE', kind: 'input', shadow: 'math_number', default: 100 }] },
+  looks_setstretchto: { args: [{ name: 'STRETCH', kind: 'input', shadow: 'math_number', default: 100 }] },
   looks_show: { args: [] },
   looks_size: { args: [] },
   looks_switchbackdropto: { args: [{ name: 'BACKDROP', kind: 'menu', shadow: 'looks_backdrops', menuField: 'BACKDROP' }] },
   looks_switchbackdroptoandwait: { args: [{ name: 'BACKDROP', kind: 'menu', shadow: 'looks_backdrops', menuField: 'BACKDROP' }] },
   looks_switchcostumeto: { args: [{ name: 'COSTUME', kind: 'menu', shadow: 'looks_costume', menuField: 'COSTUME' }] },
-  looks_think: { args: [{ name: 'MESSAGE', kind: 'input', shadow: 'text' }] },
-  looks_thinkforsecs: { args: [{ name: 'MESSAGE', kind: 'input', shadow: 'text' }, { name: 'SECS', kind: 'input', shadow: 'math_number' }] },
-  motion_changexby: { args: [{ name: 'DX', kind: 'input', shadow: 'math_number' }] },
-  motion_changeyby: { args: [{ name: 'DY', kind: 'input', shadow: 'math_number' }] },
+  looks_think: { args: [{ name: 'MESSAGE', kind: 'input', shadow: 'text', default: "Hmm..." }] },
+  looks_thinkforsecs: { args: [{ name: 'MESSAGE', kind: 'input', shadow: 'text', default: "Hmm..." }, { name: 'SECS', kind: 'input', shadow: 'math_number', default: 2 }] },
+  motion_changexby: { args: [{ name: 'DX', kind: 'input', shadow: 'math_number', default: 10 }] },
+  motion_changeyby: { args: [{ name: 'DY', kind: 'input', shadow: 'math_number', default: 10 }] },
   motion_direction: { args: [] },
-  motion_glidesecstoxy: { args: [{ name: 'SECS', kind: 'input', shadow: 'math_number' }, { name: 'X', kind: 'input', shadow: 'math_number' }, { name: 'Y', kind: 'input', shadow: 'math_number' }] },
-  motion_glideto: { args: [{ name: 'SECS', kind: 'input', shadow: 'math_number' }, { name: 'TO', kind: 'menu', shadow: 'motion_glideto_menu', menuField: 'TO' }] },
+  motion_glidesecstoxy: { args: [{ name: 'SECS', kind: 'input', shadow: 'math_number', default: 1 }, { name: 'X', kind: 'input', shadow: 'math_number', default: 0 }, { name: 'Y', kind: 'input', shadow: 'math_number', default: 0 }] },
+  motion_glideto: { args: [{ name: 'SECS', kind: 'input', shadow: 'math_number', default: 1 }, { name: 'TO', kind: 'menu', shadow: 'motion_glideto_menu', menuField: 'TO' }] },
   motion_goto: { args: [{ name: 'TO', kind: 'menu', shadow: 'motion_goto_menu', menuField: 'TO' }] },
-  motion_gotoxy: { args: [{ name: 'X', kind: 'input', shadow: 'math_number' }, { name: 'Y', kind: 'input', shadow: 'math_number' }] },
+  motion_gotoxy: { args: [{ name: 'X', kind: 'input', shadow: 'math_number', default: 0 }, { name: 'Y', kind: 'input', shadow: 'math_number', default: 0 }] },
   motion_ifonedgebounce: { args: [] },
-  motion_movesteps: { args: [{ name: 'STEPS', kind: 'input', shadow: 'math_number' }] },
-  motion_pointindirection: { args: [{ name: 'DIRECTION', kind: 'input', shadow: 'math_angle' }] },
+  motion_movesteps: { args: [{ name: 'STEPS', kind: 'input', shadow: 'math_number', default: 10 }] },
+  motion_pointindirection: { args: [{ name: 'DIRECTION', kind: 'input', shadow: 'math_angle', default: 90 }] },
   motion_pointtowards: { args: [{ name: 'TOWARDS', kind: 'menu', shadow: 'motion_pointtowards_menu', menuField: 'TOWARDS' }] },
-  motion_setrotationstyle: { args: [{ name: 'STYLE', kind: 'field' }] },
-  motion_setx: { args: [{ name: 'X', kind: 'input', shadow: 'math_number' }] },
-  motion_sety: { args: [{ name: 'Y', kind: 'input', shadow: 'math_number' }] },
-  motion_turnleft: { args: [{ name: 'DEGREES', kind: 'input', shadow: 'math_number' }] },
-  motion_turnright: { args: [{ name: 'DEGREES', kind: 'input', shadow: 'math_number' }] },
+  motion_setrotationstyle: { args: [{ name: 'STYLE', kind: 'field', default: "left-right", options: ["left-right", "don't rotate", "all around"] }] },
+  motion_setx: { args: [{ name: 'X', kind: 'input', shadow: 'math_number', default: 0 }] },
+  motion_sety: { args: [{ name: 'Y', kind: 'input', shadow: 'math_number', default: 0 }] },
+  motion_turnleft: { args: [{ name: 'DEGREES', kind: 'input', shadow: 'math_number', default: 15 }] },
+  motion_turnright: { args: [{ name: 'DEGREES', kind: 'input', shadow: 'math_number', default: 15 }] },
   motion_xposition: { args: [] },
   motion_yposition: { args: [] },
-  operator_add: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number' }, { name: 'NUM2', kind: 'input', shadow: 'math_number' }] },
+  operator_add: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number', default: "" }, { name: 'NUM2', kind: 'input', shadow: 'math_number', default: "" }] },
   operator_and: { args: [{ name: 'OPERAND1', kind: 'input', bool: true }, { name: 'OPERAND2', kind: 'input', bool: true }] },
-  operator_contains: { args: [{ name: 'STRING1', kind: 'input', shadow: 'text' }, { name: 'STRING2', kind: 'input', shadow: 'text' }] },
-  operator_divide: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number' }, { name: 'NUM2', kind: 'input', shadow: 'math_number' }] },
-  operator_equals: { args: [{ name: 'OPERAND1', kind: 'input', shadow: 'text' }, { name: 'OPERAND2', kind: 'input', shadow: 'text' }] },
-  operator_gt: { args: [{ name: 'OPERAND1', kind: 'input', shadow: 'text' }, { name: 'OPERAND2', kind: 'input', shadow: 'text' }] },
-  operator_join: { args: [{ name: 'STRING1', kind: 'input', shadow: 'text' }, { name: 'STRING2', kind: 'input', shadow: 'text' }] },
-  operator_length: { args: [{ name: 'STRING', kind: 'input', shadow: 'text' }] },
-  operator_letter_of: { args: [{ name: 'LETTER', kind: 'input', shadow: 'math_whole_number' }, { name: 'STRING', kind: 'input', shadow: 'text' }] },
-  operator_lt: { args: [{ name: 'OPERAND1', kind: 'input', shadow: 'text' }, { name: 'OPERAND2', kind: 'input', shadow: 'text' }] },
-  operator_mathop: { args: [{ name: 'OPERATOR', kind: 'field' }, { name: 'NUM', kind: 'input', shadow: 'math_number' }] },
-  operator_mod: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number' }, { name: 'NUM2', kind: 'input', shadow: 'math_number' }] },
-  operator_multiply: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number' }, { name: 'NUM2', kind: 'input', shadow: 'math_number' }] },
+  operator_contains: { args: [{ name: 'STRING1', kind: 'input', shadow: 'text', default: "hello" }, { name: 'STRING2', kind: 'input', shadow: 'text', default: "world" }] },
+  operator_divide: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number', default: "" }, { name: 'NUM2', kind: 'input', shadow: 'math_number', default: "" }] },
+  operator_equals: { args: [{ name: 'OPERAND1', kind: 'input', shadow: 'text', default: "" }, { name: 'OPERAND2', kind: 'input', shadow: 'text', default: "" }] },
+  operator_gt: { args: [{ name: 'OPERAND1', kind: 'input', shadow: 'text', default: "" }, { name: 'OPERAND2', kind: 'input', shadow: 'text', default: "" }] },
+  operator_join: { args: [{ name: 'STRING1', kind: 'input', shadow: 'text', default: "hello" }, { name: 'STRING2', kind: 'input', shadow: 'text', default: "world" }] },
+  operator_length: { args: [{ name: 'STRING', kind: 'input', shadow: 'text', default: "world" }] },
+  operator_letter_of: { args: [{ name: 'LETTER', kind: 'input', shadow: 'math_whole_number', default: 1 }, { name: 'STRING', kind: 'input', shadow: 'text', default: "world" }] },
+  operator_lt: { args: [{ name: 'OPERAND1', kind: 'input', shadow: 'text', default: "" }, { name: 'OPERAND2', kind: 'input', shadow: 'text', default: "" }] },
+  operator_mathop: { args: [{ name: 'OPERATOR', kind: 'field', default: "abs", options: ["abs", "floor", "ceiling", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "ln", "log", "e ^", "10 ^"] }, { name: 'NUM', kind: 'input', shadow: 'math_number', default: "" }] },
+  operator_mod: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number', default: "" }, { name: 'NUM2', kind: 'input', shadow: 'math_number', default: "" }] },
+  operator_multiply: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number', default: "" }, { name: 'NUM2', kind: 'input', shadow: 'math_number', default: "" }] },
   operator_not: { args: [{ name: 'OPERAND', kind: 'input', bool: true }] },
   operator_or: { args: [{ name: 'OPERAND1', kind: 'input', bool: true }, { name: 'OPERAND2', kind: 'input', bool: true }] },
-  operator_random: { args: [{ name: 'FROM', kind: 'input', shadow: 'math_number' }, { name: 'TO', kind: 'input', shadow: 'math_number' }] },
-  operator_round: { args: [{ name: 'NUM', kind: 'input', shadow: 'math_number' }] },
-  operator_subtract: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number' }, { name: 'NUM2', kind: 'input', shadow: 'math_number' }] },
-  pen_changePenColorParamBy: { args: [{ name: 'COLOR_PARAM', kind: 'menu', shadow: 'pen_menu_colorParam', menuField: 'colorParam' }, { name: 'VALUE', kind: 'input', shadow: 'math_number' }] },
-  pen_changePenSizeBy: { args: [{ name: 'SIZE', kind: 'input', shadow: 'math_number' }] },
+  operator_random: { args: [{ name: 'FROM', kind: 'input', shadow: 'math_number', default: 1 }, { name: 'TO', kind: 'input', shadow: 'math_number', default: 10 }] },
+  operator_round: { args: [{ name: 'NUM', kind: 'input', shadow: 'math_number', default: "" }] },
+  operator_subtract: { args: [{ name: 'NUM1', kind: 'input', shadow: 'math_number', default: "" }, { name: 'NUM2', kind: 'input', shadow: 'math_number', default: "" }] },
+  pen_changePenColorParamBy: { args: [{ name: 'COLOR_PARAM', kind: 'menu', shadow: 'pen_menu_colorParam', menuField: 'colorParam', default: "color", options: ["color", "saturation", "brightness", "transparency"] }, { name: 'VALUE', kind: 'input', shadow: 'math_number', default: 10 }] },
+  pen_changePenSizeBy: { args: [{ name: 'SIZE', kind: 'input', shadow: 'math_number', default: 1 }] },
   pen_clear: { args: [] },
   pen_penDown: { args: [] },
   pen_penUp: { args: [] },
-  pen_setPenColorParamTo: { args: [{ name: 'COLOR_PARAM', kind: 'menu', shadow: 'pen_menu_colorParam', menuField: 'colorParam' }, { name: 'VALUE', kind: 'input', shadow: 'math_number' }] },
+  pen_setPenColorParamTo: { args: [{ name: 'COLOR_PARAM', kind: 'menu', shadow: 'pen_menu_colorParam', menuField: 'colorParam', default: "color", options: ["color", "saturation", "brightness", "transparency"] }, { name: 'VALUE', kind: 'input', shadow: 'math_number', default: 50 }] },
   pen_setPenColorToColor: { args: [{ name: 'COLOR', kind: 'input', shadow: 'colour_picker' }] },
-  pen_setPenSizeTo: { args: [{ name: 'SIZE', kind: 'input', shadow: 'math_number' }] },
+  pen_setPenSizeTo: { args: [{ name: 'SIZE', kind: 'input', shadow: 'math_number', default: 1 }] },
   pen_stamp: { args: [] },
   sensing_answer: { args: [] },
-  sensing_askandwait: { args: [{ name: 'QUESTION', kind: 'input', shadow: 'text' }] },
+  sensing_askandwait: { args: [{ name: 'QUESTION', kind: 'input', shadow: 'text', default: "What's your name?" }] },
   sensing_coloristouchingcolor: { args: [{ name: 'COLOR', kind: 'input', shadow: 'colour_picker' }, { name: 'COLOR2', kind: 'input', shadow: 'colour_picker' }] },
-  sensing_current: { args: [{ name: 'CURRENTMENU', kind: 'field' }] },
+  sensing_current: { args: [{ name: 'CURRENTMENU', kind: 'field', default: "YEAR", options: ["YEAR", "MONTH", "DATE", "DAYOFWEEK", "HOUR", "MINUTE", "SECOND"] }] },
   sensing_dayssince2000: { args: [] },
   sensing_distanceto: { args: [{ name: 'DISTANCETOMENU', kind: 'menu', shadow: 'sensing_distancetomenu', menuField: 'DISTANCETOMENU' }] },
-  sensing_keypressed: { args: [{ name: 'KEY_OPTION', kind: 'menu', shadow: 'sensing_keyoptions', menuField: 'KEY_OPTION' }] },
+  sensing_keypressed: { args: [{ name: 'KEY_OPTION', kind: 'menu', shadow: 'sensing_keyoptions', menuField: 'KEY_OPTION', default: "space", options: ["space", "up arrow", "down arrow", "right arrow", "left arrow", "any", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] }] },
   sensing_loudness: { args: [] },
   sensing_mousedown: { args: [] },
   sensing_mousex: { args: [] },
   sensing_mousey: { args: [] },
-  sensing_of: { args: [{ name: 'PROPERTY', kind: 'field' }, { name: 'OBJECT', kind: 'menu', shadow: 'sensing_of_object_menu', menuField: 'OBJECT' }] },
+  sensing_of: { args: [{ name: 'PROPERTY', kind: 'field', default: "x position", options: ["x position", "y position", "direction", "costume #", "costume name", "size", "volume", "backdrop #", "backdrop name"] }, { name: 'OBJECT', kind: 'menu', shadow: 'sensing_of_object_menu', menuField: 'OBJECT' }] },
   sensing_resettimer: { args: [] },
-  sensing_setdragmode: { args: [{ name: 'DRAG_MODE', kind: 'field' }] },
+  sensing_setdragmode: { args: [{ name: 'DRAG_MODE', kind: 'field', default: "draggable", options: ["draggable", "not draggable"] }] },
   sensing_timer: { args: [] },
   sensing_touchingcolor: { args: [{ name: 'COLOR', kind: 'input', shadow: 'colour_picker' }] },
   sensing_touchingobject: { args: [{ name: 'TOUCHINGOBJECTMENU', kind: 'menu', shadow: 'sensing_touchingobjectmenu', menuField: 'TOUCHINGOBJECTMENU' }] },
   sensing_username: { args: [] },
-  sound_changeeffectby: { args: [{ name: 'EFFECT', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'math_number' }] },
-  sound_changevolumeby: { args: [{ name: 'VOLUME', kind: 'input', shadow: 'math_number' }] },
+  sound_changeeffectby: { args: [{ name: 'EFFECT', kind: 'field', default: "PITCH", options: ["PITCH", "PAN"] }, { name: 'VALUE', kind: 'input', shadow: 'math_number', default: 10 }] },
+  sound_changevolumeby: { args: [{ name: 'VOLUME', kind: 'input', shadow: 'math_number', default: -10 }] },
   sound_cleareffects: { args: [] },
   sound_play: { args: [{ name: 'SOUND_MENU', kind: 'menu', shadow: 'sound_sounds_menu', menuField: 'SOUND_MENU' }] },
   sound_playuntildone: { args: [{ name: 'SOUND_MENU', kind: 'menu', shadow: 'sound_sounds_menu', menuField: 'SOUND_MENU' }] },
-  sound_seteffectto: { args: [{ name: 'EFFECT', kind: 'field' }, { name: 'VALUE', kind: 'input', shadow: 'math_number' }] },
-  sound_setvolumeto: { args: [{ name: 'VOLUME', kind: 'input', shadow: 'math_number' }] },
+  sound_seteffectto: { args: [{ name: 'EFFECT', kind: 'field', default: "PITCH", options: ["PITCH", "PAN"] }, { name: 'VALUE', kind: 'input', shadow: 'math_number', default: 100 }] },
+  sound_setvolumeto: { args: [{ name: 'VOLUME', kind: 'input', shadow: 'math_number', default: 100 }] },
   sound_stopallsounds: { args: [] },
   sound_volume: { args: [] },
 };
+
+/**
+ * hat 积木只能写在脚本的第一行。核心 hat 看 schema 上的 hat 标记，自定义积木的定义
+ * （procedures_definition）本身就是 hat，扩展的 hat 看动态 schema 的 hat 标记。
+ *
+ * 不能按 opcode 是否以 "event_" 开头来判断：event_broadcast、event_broadcastandwait
+ * 只是普通的堆叠积木，以前 insert_blocks 因此拒绝过以广播开头的插入内容。
+ */
+const isHatOpcode = (opcode, runtime) => {
+  if (opcode === 'procedures_definition') return true;
+  const schema = resolveBlockSchema(opcode, runtime);
+  return !!(schema && schema.hat);
+};
+
+/** 已加载积木的全部 opcode：核心积木加上当前工程里已加载扩展的积木。 */
+function knownOpcodes (runtime) {
+  const names = Object.keys(OPCODE_SCHEMA);
+  if (runtime && Array.isArray(runtime._blockInfo)) {
+    runtime._blockInfo.forEach(category => {
+      const blocks = category && Array.isArray(category.blocks) ? category.blocks : [];
+      blocks.forEach(entry => {
+        const name = entry && entry.json && (entry.json.opcode || entry.json.type);
+        if (typeof name === 'string' && names.indexOf(name) === -1) names.push(name);
+      });
+    });
+  }
+  return names;
+}
+
+/**
+ * 大小写写错的 opcode（Motion_MoveSteps）对应的标准写法；没有则为 null。
+ * 只做大小写无关的匹配，拼错的字母不在这里纠正——那种情况交给 closestOpcode 给出建议。
+ */
+function canonicalOpcode (opcode, runtime) {
+  const lower = String(opcode || '').toLowerCase();
+  const match = knownOpcodes(runtime).find(name => name.toLowerCase() === lower);
+  return match || null;
+}
+
+function editDistance (a, b) {
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  const d = [];
+  for (let r = 0; r < rows; r++) {
+    d.push([r]);
+    for (let c = 1; c < cols; c++) d[r][c] = r === 0 ? c : 0;
+  }
+  for (let r = 1; r < rows; r++) {
+    for (let c = 1; c < cols; c++) {
+      d[r][c] = Math.min(d[r - 1][c] + 1, d[r][c - 1] + 1,
+        d[r - 1][c - 1] + (a[r - 1] === b[c - 1] ? 0 : 1));
+    }
+  }
+  return d[rows - 1][cols - 1];
+}
+
+/** opcode 写错时最接近的积木名；差得太远时返回 null，免得给出误导性的建议。 */
+function closestOpcode (opcode, runtime) {
+  const lower = String(opcode || '').toLowerCase();
+  if (!lower) return null;
+  let best = null;
+  let bestDistance = Infinity;
+  knownOpcodes(runtime).forEach(name => {
+    const distance = editDistance(lower, name.toLowerCase());
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = name;
+    }
+  });
+  return best && bestDistance <= Math.max(2, Math.floor(lower.length / 3)) ? best : null;
+}
+
+/**
+ * 把 DSL 文本按空行拆成多个脚本。源代码面板和 add_script 共用这一规则：模型经常在
+ * 一次提交里写同一个角色的多个脚本，空行是它们的分隔。换行符兼容 LF 和 CRLF。
+ * 只含注释和空白的片段不生成积木，直接跳过。
+ */
+function splitDslScripts (text) {
+  return String(text == null ? '' : text)
+    .split(/(?:\r?\n)[ \t]*(?:\r?\n)+/)
+    .map(chunk => chunk.replace(/^\s+|\s+$/g, ''))
+    .filter(chunk => chunk.split(/\r?\n/).some(line => {
+      const trimmed = line.trim();
+      return trimmed.length > 0 && trimmed.charAt(0) !== '#';
+    }));
+}
 
 // 值原语（value primitive）：这些 opcode 本质是字面量/变量/列表取值器，只能出现在
 // 参数槽里，不是可独立执行的积木。出现在 DSL 行首会被 validateParsedScript 拒绝；
 // 出现在参数位置（如 (math_number 5)、(data_variable $x)）会被 argToInputValue 折叠成字面量。
 const VALUE_PRIMITIVE_OPCODES = { math_number:1, math_integer:1, math_whole_number:1, math_positive_number:1, math_angle:1, text:1, colour_picker:1, note:1, matrix:1, data_variable:1, data_listcontents:1 };
+
+// 工程快照里每块积木前面的编号，例如 "[b12] "。模型可能把快照里的脚本原样提交，
+// 或者在自己的脚本里带上编号，解析时把编号去掉：它只用于引用积木，不是脚本的内容。
+const DSL_BLOCK_ID_RE = /^\[[a-z]+\d+\]\s*/;
 
 // Tokenize a string of positional arguments into parsed values.
 // Handles: numbers, double-quoted strings, $variables, @lists, and (opcode args...) nested reporters.
@@ -987,6 +1331,14 @@ function tokenizeArgs(argsStr) {
       if (depth > 0) {
         throw new Error('Unbalanced parentheses in: ' + s.substring(Math.max(0, i - 20), i));
       }
+      // 去掉嵌套 reporter 前面的编号：([b7] opcode args...)
+      inner = inner.replace(DSL_BLOCK_ID_RE, '');
+      if (inner.replace(/\s+/g, '') === '') {
+        // () 表示故意留空的槽位，例如 operator_and 的第一个操作数为空、第二个有值。
+        // 以前没有这种写法，空布尔槽在序列化时会被跳过，后面的实参于是左移一格。
+        args.push({ empty: true });
+        continue;
+      }
       // inner = "opcode args..."
       let subOpcode, subArgsStr;
       const wsMatch = inner.match(/\s/);
@@ -1024,16 +1376,28 @@ function tokenizeArgs(argsStr) {
     } else if (ch === '%') {
       // define 体内的参数引用：%名称 → {argument: 名称}，由 argToInputValue
       // 折叠成 argument_reporter_* 描述符（类型按最近 define 的参数表翻转）。
+      // 参数名含空白时写成带引号的形式：%"how high"。以前 % 只读到第一个空白，
+      // 读回的 define jump (how high) 体内的 %how high 会在空格处断开，无法再应用。
       i++; // skip %
-      let name = '';
-      while (i < n && !isWhitespace(s[i])) name += s[i], i++;
-      args.push({ argument: name });
+      while (i < n && isWhitespace(s[i])) i++;
+      if (s[i] === '"') {
+        let name;
+        [name, i] = readString(s, i);
+        args.push({ argument: name });
+      } else {
+        let name = '';
+        while (i < n && !isWhitespace(s[i])) name += s[i], i++;
+        args.push({ argument: name });
+      }
     } else {
       // number or bareword: read until whitespace
       let token = '';
       while (i < n && !isWhitespace(s[i])) token += s[i], i++;
-      if (/^-?(?:\d+|\d+\.\d+|\.\d+)$/.test(token)) {
-        args.push(parseFloat(token));
+      // 单独成一项的积木编号（[b12]）不是参数：模型可能在某个参数前面也带上编号
+      if (/^\[[a-z]+\d+\]$/.test(token)) continue;
+      // 整数、小数和科学计数法（1e3）都按数字处理
+      if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(token)) {
+        args.push(Number(token));
       } else {
         args.push(token);
       }
@@ -1043,12 +1407,14 @@ function tokenizeArgs(argsStr) {
 }
 
 // Convert a raw token (from tokenizeArgs) into an input value, applying variable/list/nested-reporter rules.
-function argToInputValue(val, runtime) {
+// `warnings` 是可选的数组：取值被自动改写时，原因记在这里反馈给模型，不再静默处理。
+function argToInputValue(val, runtime, warnings) {
   if (val && typeof val === 'object') {
-    if (val.variable) {
+    if (val.empty === true) return val; // () 留空：由 createInputShadow 生成空槽
+    if (val.variable !== undefined) {
       return { opcode: 'data_variable', fields: { VARIABLE: val.variable } };
     }
-    if (val.list) {
+    if (val.list !== undefined) {
       return { opcode: 'data_listcontents', fields: { LIST: val.list } };
     }
     if (val.argument !== undefined) {
@@ -1063,31 +1429,40 @@ function argToInputValue(val, runtime) {
       const primArgs = Array.isArray(val.args) ? val.args : [];
       const prim0 = primArgs.length > 0 ? primArgs[0] : undefined;
       if (val.opcode === 'data_variable') {
-        if (prim0 && typeof prim0 === 'object' && prim0.variable) return prim0;
+        if (prim0 && typeof prim0 === 'object' && prim0.variable !== undefined) return prim0;
         return { variable: prim0 == null ? '' : String(prim0) };
       }
       if (val.opcode === 'data_listcontents') {
-        if (prim0 && typeof prim0 === 'object' && prim0.list) return prim0;
+        if (prim0 && typeof prim0 === 'object' && prim0.list !== undefined) return prim0;
         return { list: prim0 == null ? '' : String(prim0) };
       }
       if (val.opcode === 'text' || val.opcode === 'colour_picker' ||
           val.opcode === 'note' || val.opcode === 'matrix') {
         return prim0 == null ? '' : String(prim0);
       }
-      // math_*：trim 后可解析为数字则取数字，否则归 0
+      // math_*：trim 后可解析为数字则取数字，否则归 0（并说明原因）
       const trimmed = String(prim0 == null ? '' : prim0).trim();
       const num = Number(trimmed);
-      return trimmed !== '' && !isNaN(num) ? num : 0;
+      if (trimmed !== '' && !isNaN(num)) return num;
+      if (Array.isArray(warnings)) {
+        warnings.push('(' + val.opcode + ' ' + trimmed + ') is not a number and was changed to 0.');
+      }
+      return 0;
     }
     if (val.opcode) {
-      return mapArgsToDescriptor(val.opcode, val.args, runtime);
+      // 已经是描述符（带 fields、没有原始 token）的积木原样返回：参数报告器
+      // （argument_reporter_*，%参数 传给自定义积木时生成）的参数在 fields 里，
+      // 再按 token 解析一遍会把它的参数名丢掉。
+      if (!Array.isArray(val.args) && val.fields) return val;
+      return mapArgsToDescriptor(val.opcode, val.args, runtime, warnings);
     }
   }
   return val; // number or string
 }
 
 // Map an opcode + positional raw args to a block descriptor {opcode, inputs, fields}.
-function mapArgsToDescriptor(opcode, rawArgs, runtime) {
+// 省略的参数填入 schema 记录的默认值（积木区拖出积木时的取值），不再留下空槽。
+function mapArgsToDescriptor(opcode, rawArgs, runtime, warnings) {
   const schema = resolveBlockSchema(opcode, runtime);
   const inputs = {};
   const fields = {};
@@ -1097,30 +1472,39 @@ function mapArgsToDescriptor(opcode, rawArgs, runtime) {
       const argDef = schema.args[i];
       const val = args[i];
       if (!argDef) {
-        inputs['ARG' + (i + 1)] = argToInputValue(val);
+        inputs['ARG' + (i + 1)] = argToInputValue(val, runtime, warnings);
         continue;
       }
       if (argDef.kind === 'field') {
         if (val && typeof val === 'object') {
-          if (val.variable && argDef.name === 'VARIABLE') {
-            fields[argDef.name] = val.variable;
-          } else if (val.list && argDef.name === 'LIST') {
-            fields[argDef.name] = val.list;
-          } else if (val.opcode) {
-            inputs[argDef.name] = argToInputValue(val);
+          if (val.variable !== undefined) {
+            // $name 落在变量字段上就是"选这个变量"；落在别的字段上不成字符串
+            // （那会得到 "[object Object]"），原样留给校验器报错。
+            fields[argDef.name] = argDef.name === 'VARIABLE' ? val.variable : val;
+          } else if (val.list !== undefined) {
+            fields[argDef.name] = argDef.name === 'LIST' ? val.list : val;
           } else {
-            fields[argDef.name] = String(val);
+            inputs[argDef.name] = argToInputValue(val, runtime, warnings);
           }
         } else {
           fields[argDef.name] = String(val);
         }
       } else {
-        inputs[argDef.name] = argToInputValue(val);
+        inputs[argDef.name] = argToInputValue(val, runtime, warnings);
       }
     }
+    const omitted = [];
+    schema.args.forEach((argDef, i) => {
+      if (i < args.length || argDef.bool || argDef.default === undefined) return;
+      if (argDef.kind === 'field') fields[argDef.name] = argDef.default;
+      else inputs[argDef.name] = argDef.default;
+      omitted.push(argDef.name);
+    });
+    // 记下哪些参数是用默认值补上的，校验时如实告诉模型，而不是声称"Scratch 会用默认值"
+    if (omitted.length) return { opcode, inputs, fields, omitted };
   } else {
     for (let i = 0; i < args.length; i++) {
-      inputs['ARG' + (i + 1)] = argToInputValue(args[i]);
+      inputs['ARG' + (i + 1)] = argToInputValue(args[i], runtime, warnings);
     }
   }
   return { opcode, inputs, fields };
@@ -1223,7 +1607,7 @@ function parseCallLine(content, lineNo) {
 }
 
 // Convert a tree node (with rawArgs and child node arrays) into a block descriptor with substack/substack2.
-function convertNode(node, runtime) {
+function convertNode(node, runtime, warnings) {
   let descriptor;
   if (node.opcode === 'procedures_definition') {
     descriptor = { opcode: node.opcode, inputs: {}, fields: {}, proc: node.proc };
@@ -1231,14 +1615,14 @@ function convertNode(node, runtime) {
     // callArgs 原样保留（原始 token），procedures_call 的输入在构建阶段按注册表解析
     descriptor = { opcode: node.opcode, inputs: {}, fields: {}, proccode: node.proccode, callArgs: node.callArgs };
   } else {
-    descriptor = mapArgsToDescriptor(node.opcode, node.rawArgs, runtime);
+    descriptor = mapArgsToDescriptor(node.opcode, node.rawArgs, runtime, warnings);
   }
   if (node.lineNo !== undefined) descriptor.lineNo = node.lineNo;
   if (node.substack && node.substack.length > 0) {
-    descriptor.substack = node.substack.map(child => convertNode(child, runtime));
+    descriptor.substack = node.substack.map(child => convertNode(child, runtime, warnings));
   }
   if (node.substack2 && node.substack2.length > 0) {
-    descriptor.substack2 = node.substack2.map(child => convertNode(child, runtime));
+    descriptor.substack2 = node.substack2.map(child => convertNode(child, runtime, warnings));
   }
   return descriptor;
 }
@@ -1262,6 +1646,26 @@ function applyArgumentRefs(desc, procMap, errors) {
     map = procParamMap(desc.proc);
   }
   const lineNo = desc.lineNo;
+  if (desc.opcode === 'procedures_call' && Array.isArray(desc.callArgs)) {
+    // call 的实参不放在 inputs 里，要单独处理：把 %参数 换成参数报告器描述符，类型按
+    // 被调用积木的占位符和所在 define 的参数表决定。以前这里没有处理，%参数 被当成
+    // 字面量传给另一个自定义积木，对方收到的是文字 "[object Object]"，布尔参数则变成空槽。
+    const placeholders = String(desc.proccode || '').match(/%[sb]/g) || [];
+    desc.callArgs = desc.callArgs.map((token, index) => {
+      if (!token || typeof token !== 'object' || token.argument === undefined) return token;
+      const nm = token.argument;
+      if (!map || !Object.prototype.hasOwnProperty.call(map, nm)) {
+        errors.push('line ' + (lineNo === undefined ? '?' : lineNo) + ': %' + nm +
+          ' 不在最近的 define 参数列表中（%参数只能在 define 体内引用）');
+        return token;
+      }
+      const asBoolean = placeholders[index] === '%b' || map[nm] === 'bool';
+      return {
+        opcode: asBoolean ? 'argument_reporter_boolean' : 'argument_reporter_string_number',
+        fields: { VALUE: nm }
+      };
+    });
+  }
   Object.keys(desc.inputs || {}).forEach(key => {
     const v = desc.inputs[key];
     if (!v || typeof v !== 'object' || !v.opcode) return;
@@ -1363,6 +1767,13 @@ function buildSchemaFromExtensionEntry(entry, category) {
   const argInfoMap = (entry.info && entry.info.arguments) || {};
   const args = [];
   const schema = { args: args, dynamic: true };
+  if (entry.info && entry.info.blockType === 'hat') schema.hat = true;
+  // 扩展菜单的固定选项（全是字符串时才算固定），供校验和默认值使用
+  const menuItems = menuName => {
+    const menu = menuName && category && category.menuInfo && category.menuInfo[menuName];
+    if (!menu || !Array.isArray(menu.items)) return null;
+    return menu.items.every(item => typeof item === 'string') ? menu.items : null;
+  };
   for (let i = 0; i < args0.length; i++) {
     const argJson = args0[i];
     const name = argJson && argJson.name;
@@ -1378,6 +1789,11 @@ function buildSchemaFromExtensionEntry(entry, category) {
         argDef.kind = 'menu';
         argDef.shadow = (category.id || '') + '_menu_' + argInfo.menu;
         argDef.menuField = argInfo.menu;
+        const menuOptions = menuItems(argInfo.menu);
+        if (menuOptions && menuOptions.length) {
+          argDef.options = menuOptions;
+          argDef.default = argDef.options.indexOf(argInfo.defaultValue) >= 0 ? argInfo.defaultValue : menuOptions[0];
+        }
       } else {
         switch (argInfo.type) {
           case 'Boolean':
@@ -1402,6 +1818,11 @@ function buildSchemaFromExtensionEntry(entry, category) {
           delete argDef.shadow;
           argDef.bool = true;
         }
+        // 扩展声明的默认值（getInfo 里的 defaultValue），省略参数时填入
+        if (!argDef.bool && argInfo.defaultValue !== undefined &&
+            (typeof argInfo.defaultValue === 'number' || typeof argInfo.defaultValue === 'string')) {
+          argDef.default = argInfo.defaultValue;
+        }
       }
       args.push(argDef);
     } else if (type === 'input_boolean') {
@@ -1413,7 +1834,16 @@ function buildSchemaFromExtensionEntry(entry, category) {
     } else if (type === 'field_dropdown' || type === 'field_number' || type === 'field_angle' ||
                type === 'field_colour' || type === 'field_text' || type === 'field_checkbox') {
       // 扩展的下拉/数值等字段直接存值（没有独立菜单块），走 block.fields
-      args.push({ name: name, kind: 'field' });
+      const argInfo = argInfoMap[name] || {};
+      const argDef = { name: name, kind: 'field' };
+      const menuOptions = type === 'field_dropdown' ? menuItems(argInfo.menu) : null;
+      if (menuOptions && menuOptions.length) {
+        argDef.options = menuOptions;
+        argDef.default = menuOptions.indexOf(argInfo.defaultValue) >= 0 ? argInfo.defaultValue : menuOptions[0];
+      } else if (typeof argInfo.defaultValue === 'number' || typeof argInfo.defaultValue === 'string') {
+        argDef.default = argInfo.defaultValue;
+      }
+      args.push(argDef);
     }
     // field_image / field_variable 等其它类型 → 忽略
   }
@@ -1460,6 +1890,86 @@ function schemaArgFor(opcode, inputName, runtime) {
     if (schema.args[i].name === inputName) return schema.args[i];
   }
   return null;
+}
+
+/** 一个积木全部可以修改的参数名，modify_input 报错时用它提示模型。 */
+function describeBlockArgs (opcode, runtime) {
+  const schema = resolveBlockSchema(opcode, runtime);
+  if (!schema) return 'unknown block, any input name is accepted';
+  const names = schema.args.map(a => a.name);
+  if (schema.substack) names.push('SUBSTACK');
+  if (schema.substack2) names.push('SUBSTACK2');
+  return names.join(', ') || 'none';
+}
+
+/**
+ * modify_input 修改字段（下拉框、变量、列表、广播）时解析新值。返回 {field, warnings} 或 {error}。
+ *
+ * 以前 modify_input 只会往槽里放影子输入，字段原样不变，操作却返回成功——"换成上移键"
+ * "把这个积木改成用 score 变量"这类常见修改因此全部无效。
+ *
+ * 取值规则：
+ *   VARIABLE / LIST      "$name" 或 "name"。不带 $ 的名字必须已经存在，拼错时列出作用域内的名字；
+ *                        带 $ 的与 DSL 一致，不存在时创建。
+ *   BROADCAST_OPTION     广播名；不存在时创建并给出警告。
+ *   固定选项的下拉框      必须是选项之一（只是大小写不同的按正确写法应用）。
+ */
+function resolveFieldValue (vm, target, argDef, text) {
+  const warnings = [];
+  const fieldName = argDef.name;
+  const trimmed = String(text == null ? '' : text).trim();
+  if (fieldName === 'VARIABLE' || fieldName === 'LIST') {
+    const label = fieldName === 'LIST' ? 'List' : 'Variable';
+    let variableName = trimmed;
+    let allowCreate = false;
+    if (variableName.charAt(0) === '$' || variableName.charAt(0) === '@') {
+      allowCreate = true;
+      variableName = variableName.substring(1).trim();
+    }
+    if (!variableName) return { error: fieldName + ' needs a ' + label.toLowerCase() + ' name.' };
+    const type = fieldName === 'LIST' ? 'list' : '';
+    const found = findDataVariable(vm, target, variableName, type);
+    if (found.variable) {
+      return {
+        field: { name: fieldName, value: found.variable.name, id: found.variable.id, variableType: type },
+        warnings: warnings
+      };
+    }
+    if (!allowCreate) {
+      return { error: 'The ' + label.toLowerCase() + ' was not changed. ' + found.error +
+        ' Write "$' + variableName + '" instead if you want to create it.' };
+    }
+    warnings.push(label + ' "' + variableName + '" did not exist and was created.');
+    return { field: resolveVariableField(target, fieldName, variableName), warnings: warnings };
+  }
+  if (fieldName === 'BROADCAST_OPTION') {
+    const stage = target.runtime && target.runtime.getTargetForStage ? target.runtime.getTargetForStage() : null;
+    const owner = stage || target;
+    const existing = owner.lookupBroadcastByInputValue && owner.lookupBroadcastByInputValue(trimmed);
+    if (!existing) warnings.push('Broadcast message "' + trimmed + '" did not exist and was created.');
+    return { field: resolveBroadcastField(target, trimmed), warnings: warnings };
+  }
+  if (argDef.options && argDef.options.indexOf(trimmed) < 0) {
+    const match = argDef.options.find(option => option.toLowerCase() === trimmed.toLowerCase());
+    if (match) {
+      warnings.push(fieldName + ' "' + trimmed + '" was applied as "' + match + '".');
+      return { value: match, warnings: warnings };
+    }
+    let hint = null;
+    let best = Infinity;
+    argDef.options.forEach(option => {
+      const distance = editDistance(trimmed.toLowerCase(), option.toLowerCase());
+      if (distance < best) {
+        best = distance;
+        hint = option;
+      }
+    });
+    if (hint && best > Math.max(2, Math.floor(trimmed.length / 3))) hint = null;
+    return { error: fieldName + ' "' + trimmed + '" is not a valid option; Scratch would ignore it. Use one of: ' +
+      argDef.options.slice(0, 12).map(option => '"' + option + '"').join(' | ') +
+      (argDef.options.length > 12 ? ' | …' : '') + (hint ? ' Did you mean "' + hint + '"?' : '') };
+  }
+  return { field: { name: fieldName, value: trimmed, id: undefined }, warnings: warnings };
 }
 
 // Scratch's colour_picker field stores '#rrggbb'. Models often pass the decimal form
@@ -1557,6 +2067,11 @@ function procRegistryForParsed(parsed, target) {
  */
 function createInputShadow(target, parentId, opcode, inputName, value) {
   const argDef = schemaArgFor(opcode, inputName, target && target.runtime);
+
+  // 用 () 故意留空的槽位：不创建影子积木，输入保持为空
+  if (value && typeof value === 'object' && value.empty === true) {
+    return [null, { name: inputName, block: null, shadow: null }];
+  }
 
   const mkShadow = (shadowOpcode, fields) => {
     const sid = newAiBlockId();
@@ -1682,6 +2197,10 @@ function buildBlockStructure(scriptObj, target, allBlocks, procRegistry) {
 
   Object.keys(rawInputs).forEach(key => {
     if (key === 'SUBSTACK' || key === 'SUBSTACK2') return; // handled after the block exists
+    const slotDef = schemaArgFor(scriptObj.opcode, key, target && target.runtime);
+    // 字段位置（下拉框、变量名）上不放输入：reporter 或 $x 写到了那里时由校验器报错，
+    // 构建阶段直接忽略，不再往积木上挂一个它没有的输入
+    if (slotDef && slotDef.kind === 'field') return;
     const val = rawInputs[key];
     if (val && typeof val === 'object' && val.opcode) {
       const nestedId = buildBlockStructure(val, target, allBlocks, procRegistry);
@@ -1701,7 +2220,11 @@ function buildBlockStructure(scriptObj, target, allBlocks, procRegistry) {
   if (scriptObj.fields) {
     Object.keys(scriptObj.fields).forEach(key => {
       const argDef = schemaArgFor(scriptObj.opcode, key, target && target.runtime);
-      const raw = scriptObj.fields[key];
+      // $x / @x 落在了别的字段上时值是对象：取出名字，不要把 "[object Object]" 写进积木
+      let raw = scriptObj.fields[key];
+      if (raw && typeof raw === 'object') {
+        raw = raw.variable !== undefined ? raw.variable : (raw.list !== undefined ? raw.list : '');
+      }
       // A model may place a menu value under `fields` even though Scratch models it as an
       // input slot; route it through the shadow path so the block still renders correctly.
       if (argDef && argDef.kind === 'menu') {
@@ -1927,7 +2450,7 @@ function spliceBlocksIntoScript(target, newBlocks, firstId, lastId, anchor) {
     if (!parentBlock && !wasTopLevel) {
       return { ok: false, error: 'Anchor block has no parent and is not top level; cannot insert before it' };
     }
-    if (anchorBlock.opcode.indexOf('event_when') === 0 || anchorBlock.opcode === 'control_start_as_clone') {
+    if (isHatOpcode(anchorBlock.opcode, target && target.runtime)) {
       return { ok: false, error: 'Cannot insert before a hat block (' + anchorBlock.opcode +
         '). Use position "after" to put blocks under the hat.' };
     }
@@ -1960,7 +2483,7 @@ function spliceBlocksIntoScript(target, newBlocks, firstId, lastId, anchor) {
   if (position === 'body_start' || position === 'body_end') {
     const cBlock = blocks.getBlock(anchor.blockId);
     if (!cBlock) return { ok: false, error: 'C-block not found' };
-    const schema = OPCODE_SCHEMA[cBlock.opcode];
+    const schema = resolveBlockSchema(cBlock.opcode, target && target.runtime);
     const branch = anchor.branch === 'else' ? 'SUBSTACK2' : 'SUBSTACK';
     if (!schema || (branch === 'SUBSTACK' && !schema.substack) || (branch === 'SUBSTACK2' && !schema.substack2)) {
       return { ok: false, error: cBlock.opcode + ' has no ' + (branch === 'SUBSTACK2' ? 'else branch' : 'body slot') +
@@ -1999,15 +2522,8 @@ function buildScriptBlocks(parsed, target, options) {
   const procRegistry = procRegistryForParsed(parsed, target);
   const allBlocks = [];
   const hatId = parsed.hat ? buildBlockStructure(parsed.hat, target, allBlocks, procRegistry) : null;
-  if (hatId && opts.topLevel !== false) {
-    const hatDef = allBlocks.find(b => b.id === hatId);
-    if (hatDef) {
-      hatDef.topLevel = true;
-      hatDef.x = typeof opts.x === 'number' ? opts.x : 100 + Math.random() * 200;
-      hatDef.y = typeof opts.y === 'number' ? opts.y : 100 + Math.random() * 200;
-    }
-  }
   let prevId = hatId;
+  let topId = hatId;
   (parsed.blocks || []).forEach(block => {
     const blockId = buildBlockStructure(block, target, allBlocks, procRegistry);
     if (!blockId) return;
@@ -2018,16 +2534,25 @@ function buildScriptBlocks(parsed, target, options) {
       if (curDef) curDef.parent = prevId;
     } else if (opts.topLevel !== false) {
       // Body-only script (no hat): the first block becomes the top-level one
-      const curDef = allBlocks.find(b => b.id === blockId);
-      if (curDef) {
-        curDef.topLevel = true;
-        curDef.x = typeof opts.x === 'number' ? opts.x : 100 + Math.random() * 200;
-        curDef.y = typeof opts.y === 'number' ? opts.y : 100 + Math.random() * 200;
-      }
+      if (!topId) topId = blockId;
     }
     prevId = blockId;
   });
-  return { blocks: allBlocks, hatId: hatId, lastId: prevId };
+  // 顶层积木的位置：调用方指定了就用它；否则摆到积木区的空白处。
+  // 以前是在 (100–300, 100–300) 里随机取值，几个新脚本会全部叠在同一小块区域里。
+  if (opts.topLevel !== false && topId) {
+    const topDef = allBlocks.find(b => b.id === topId);
+    if (topDef) {
+      topDef.topLevel = true;
+      const position = (typeof opts.x === 'number' && typeof opts.y === 'number')
+        ? { x: opts.x, y: opts.y }
+        : findFreeScriptPosition(target,
+          dslLinesFromBlocks(recordsById(allBlocks), topId, target && target.runtime), opts.reserved, opts.ignoreExisting);
+      topDef.x = Math.round(position.x);
+      topDef.y = Math.round(position.y);
+    }
+  }
+  return { blocks: allBlocks, hatId: hatId, lastId: prevId, topId: topId };
 }
 
 /**
@@ -2057,14 +2582,88 @@ function validateParsedScript(parsed, target) {
     ? target.runtime.targets.filter(t => !t.isStage && t.isOriginal).map(t => t.getName())
     : [];
 
-  const isHat = opcode => opcode.indexOf('event_when') === 0 || opcode === 'control_start_as_clone' ||
-    opcode === 'procedures_definition';
+  const isHat = opcode => isHatOpcode(opcode, runtime);
+
+  // 字段写错或缺失时，告诉模型这个字段该怎么写
+  const fieldHint = argDef => {
+    if (argDef.name === 'VARIABLE') return 'Write it as a variable reference: $name (for example data_setvariableto $score 0).';
+    if (argDef.name === 'LIST') return 'Write it as a list reference: @name.';
+    if (argDef.name === 'BROADCAST_OPTION') return 'Write the name of a broadcast message in quotes.';
+    if (argDef.options && argDef.options.length) return 'Use one of: ' + optionList(argDef.options) + '.';
+    return 'Write the name in quotes.';
+  };
+  const optionList = options => {
+    const quoted = options.slice(0, 8).map(option => '"' + option + '"');
+    const text = quoted.join(' | ');
+    return options.length > 8 ? text + ' | … (' + (options.length - 8) + ' more, see the block dictionary)' : text;
+  };
+  // 选项写错时最接近的一项；差得太远就不给建议，免得误导
+  const bestOption = (text, options) => {
+    let best = null;
+    let bestDistance = Infinity;
+    options.forEach(option => {
+      const distance = editDistance(text.toLowerCase(), option.toLowerCase());
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = option;
+      }
+    });
+    return best && bestDistance <= Math.max(2, Math.floor(text.length / 3)) ? best : null;
+  };
 
   function checkDescriptor(desc, path, depth) {
     if (!desc || !desc.opcode) return;
     const opcode = desc.opcode;
     const schema = resolveBlockSchema(opcode, runtime);
-    const where = path + ' (' + opcode + ')';
+    // 出错位置写积木所在的真实行号。以前嵌套在循环里的积木报的是"最外层第几块"，
+    // 写在第 4 行的积木会被报成 line 2，模型按行号找不到要改的地方。
+    const where = desc.lineNo !== undefined ? 'line ' + desc.lineNo + ' (' + opcode + ')' : path + ' (' + opcode + ')';
+
+    /**
+     * 固定选项的下拉框。Scratch 对不认识的选项什么都不做，积木看起来正常却不起作用，
+     * 所以写错的值直接拒绝。只是大小写不同的按正确写法应用并给出警告。
+     */
+    function checkFixedOption (argDef, raw, store) {
+      const text = String(raw);
+      if (argDef.options.indexOf(text) >= 0) return;
+      const match = argDef.options.find(option => option.toLowerCase() === text.toLowerCase());
+      if (match) {
+        if (store === 'fields') desc.fields[argDef.name] = match;
+        else desc.inputs[argDef.name] = match;
+        warnings.push(where + ': ' + argDef.name + ' "' + text + '" was applied as "' + match + '".');
+        return;
+      }
+      const hint = bestOption(text, argDef.options);
+      errors.push(where + ': ' + argDef.name + ' "' + text + '" is not a valid option; Scratch would ignore it. Use ' +
+        optionList(argDef.options) + (hint ? ' Did you mean "' + hint + '"?' : ''));
+    }
+
+    // 字段类型的参数（下拉框、变量、列表、广播）：值直接写进积木的字段
+    function checkFieldArg (argDef, raw) {
+      const fieldName = argDef.name;
+      if (raw && typeof raw === 'object') {
+        const what = raw.variable !== undefined ? ('a variable reference ($' + raw.variable + ')') :
+          (raw.list !== undefined ? ('a list reference (@' + raw.list + ')') : 'a reporter');
+        errors.push(where + ': ' + fieldName + ' cannot be ' + what + '. ' + fieldHint(argDef) +
+          ' The arguments of this block, in order, are: ' +
+          (schema.args.map(a => a.name).join(', ') || 'none') + '.');
+        return;
+      }
+      const text = String(raw).trim();
+      if (text === '') {
+        errors.push(where + ': ' + fieldName + ' is empty. ' + fieldHint(argDef));
+        return;
+      }
+      if (argDef.options) {
+        checkFixedOption(argDef, text, 'fields');
+        return;
+      }
+      if ((fieldName === 'VARIABLE' || fieldName === 'LIST') && /^-?\d+(\.\d+)?$/.test(text)) {
+        warnings.push(where + ': ' + fieldName + ' is the number "' + text + '", which looks like a value rather than a ' +
+          (fieldName === 'VARIABLE' ? 'variable' : 'list') + ' name. The arguments of this block, in order, are: ' +
+          schema.args.map(a => a.name).join(', ') + '.');
+      }
+    }
 
     if (opcode === 'procedures_definition' || opcode === 'procedures_call') {
       // 自定义积木不在 OPCODE_SCHEMA 里，先于 unknown-opcode 检查单独处理。
@@ -2081,8 +2680,11 @@ function validateParsedScript(parsed, target) {
       const registry = procRegistryForParsed(parsed, target);
       const entry = desc.proccode ? registry.get(desc.proccode) : null;
       if (!entry) {
+        const available = [];
+        registry.forEach((value, proccode) => available.push('"' + proccode + '"'));
         errors.push(where + ': call 引用的自定义积木 "' + desc.proccode +
-          '" 不存在：本批文本与当前角色中都没有该 define。');
+          '" 不存在：本批文本与当前角色中都没有该 define。' +
+          (available.length ? '当前角色已有的自定义积木：' + available.join('、') + '。' : ''));
         return;
       }
       const placeholders = String(desc.proccode).match(/%[sb]/g) || [];
@@ -2094,7 +2696,11 @@ function validateParsedScript(parsed, target) {
       for (let pi = 0; pi < placeholders.length; pi++) {
         const ph = placeholders[pi];
         const val = pi < callArgs.length ? callArgs[pi] : undefined;
-        if (val === undefined || val === null || val === '') {
+        // 空字符串 "" 是一个合法的实参（以前被当成"缺少参数"拒绝，面板读回的
+        // call "walk %s" "" 于是无法再应用）；只有没给、或用 () 留空才算缺少。
+        const isEmptySlot = val === undefined || val === null ||
+          (val && typeof val === 'object' && val.empty === true);
+        if (isEmptySlot) {
           if (ph === '%s') {
             errors.push(where + ': call 缺少参数：第 ' + (pi + 1) + ' 个占位符 %s 没有对应的实参。');
           } else {
@@ -2125,11 +2731,15 @@ function validateParsedScript(parsed, target) {
       return;
     }
     if (!schema) {
-      if (runtime) {
-        errors.push(where + ': 「' + opcode + '」来自未加载或未知的扩展积木，无法解析其参数。请先在扩展库加载对应扩展后再应用。');
+      // 写错 opcode 时给出能直接照做的提示：大小写写错的指出标准写法，拼错的给出最接近的积木。
+      // 以前一律提示"来自未加载的扩展"，会把模型引去扩展库。
+      const suggestion = closestOpcode(opcode, runtime);
+      if (suggestion) {
+        errors.push(where + ': unknown opcode "' + opcode + '". Did you mean "' + suggestion + '"?');
       } else {
-        errors.push(where + ': unknown opcode. It is not in the supported block dictionary — ' +
-          'check spelling, or use develop_extension if the block comes from an extension.');
+        errors.push(where + ': unknown opcode "' + opcode + '". It is not a built-in block. Check the spelling ' +
+          'against the block dictionary; if the block comes from an extension, load that extension first ' +
+          '(install_extension), or create it with develop_extension.');
       }
       return;
     }
@@ -2158,15 +2768,33 @@ function validateParsedScript(parsed, target) {
       }
     });
 
+    const hasInput = argDef => Object.prototype.hasOwnProperty.call(desc.inputs || {}, argDef.name);
+    const hasField = argDef => Object.prototype.hasOwnProperty.call(desc.fields || {}, argDef.name);
+
     schema.args.forEach(argDef => {
-      const provided = Object.prototype.hasOwnProperty.call(desc.inputs || {}, argDef.name) ||
-        Object.prototype.hasOwnProperty.call(desc.fields || {}, argDef.name);
-      if (!provided && !argDef.bool) {
-        warnings.push(where + ': argument ' + argDef.name + ' is missing; Scratch will use its default.');
+      if (!hasInput(argDef) && !hasField(argDef)) {
+        if (argDef.bool) return; // 布尔槽留空是合法的
+        if (argDef.kind === 'field') {
+          // 变量、列表、广播、造型这类字段没有默认值，缺了积木就是不完整的
+          errors.push(where + ': argument ' + argDef.name + ' is required and has no default. ' + fieldHint(argDef));
+        } else {
+          warnings.push(where + ': argument ' + argDef.name + ' is omitted and has no default; the slot is left empty.');
+        }
         return;
       }
-      const raw = (desc.inputs || {})[argDef.name];
+      if ((desc.omitted || []).indexOf(argDef.name) !== -1) {
+        // 参数被省略，已经按积木区的默认值补上：如实说明用的是哪个值
+        const filled = hasField(argDef) ? desc.fields[argDef.name] : desc.inputs[argDef.name];
+        warnings.push(where + ': argument ' + argDef.name + ' was omitted; using Scratch\'s default (' +
+          JSON.stringify(filled) + ').');
+        return;
+      }
+      const raw = hasField(argDef) ? desc.fields[argDef.name] : desc.inputs[argDef.name];
       if (raw === undefined || raw === null) return;
+      if (argDef.kind === 'field') {
+        checkFieldArg(argDef, raw);
+        return;
+      }
       if (typeof raw === 'object' && raw.opcode) {
         // $var/@list 简写经 argToInputValue 展开成的 data_variable/data_listcontents
         // 描述符是合法取值器（序列化端会还原成 $x/@x），与 call 参数路径一致放行；
@@ -2176,7 +2804,18 @@ function validateParsedScript(parsed, target) {
         }
         return;
       }
-      if (typeof raw === 'object') return; // {VARIABLE}/{LIST} shorthand
+      if (typeof raw === 'object') return; // () 留空，或 {VARIABLE}/{LIST} 简写
+      if (argDef.kind === 'menu' && argDef.options) {
+        checkFixedOption(argDef, raw, 'inputs');
+        return;
+      }
+      if (argDef.shadow === 'colour_picker' && typeof raw === 'string' &&
+          !/^#?[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/.test(raw.trim())) {
+        // toHexColor 会把它改成蓝色；不说明的话，模型以为自己设置的颜色生效了
+        warnings.push(where + ': ' + argDef.name + ' "' + raw + '" is not a colour. Write it as "#rrggbb"; ' +
+          'this value was changed to "#0000ff".');
+        return;
+      }
       const shadow = argDef.shadow;
       if (shadow && SHADOW_VALUE_FIELD[shadow] && shadow !== 'text' && shadow !== 'colour_picker') {
         const num = Number(String(raw).trim());
@@ -2219,8 +2858,19 @@ function validateParsedScript(parsed, target) {
     (desc.substack2 || []).forEach((s, i) => checkDescriptor(s, where + ' else[' + (i + 1) + ']', depth + 1));
   }
 
-  if (parsed.hat) checkDescriptor(parsed.hat, 'hat', 0);
-  (parsed.blocks || []).forEach((b, i) => checkDescriptor(b, 'line ' + (i + 1), 0));
+  if (parsed.hat) checkDescriptor(parsed.hat, 'line ' + (parsed.hat.lineNo || 1), 0);
+  (parsed.blocks || []).forEach(b => {
+    if (!b || !b.opcode) return;
+    // parsed.blocks 是首行之后的全部积木，其中的 hat 一定不在脚本的第一行。以前只在
+    // 嵌套层级大于 0 时才拒绝 hat，两个 hat 写在同一段文本里时会悄悄连成一条链，
+    // 第二个脚本的积木改由第一个 hat 触发。
+    if (isHat(b.opcode)) {
+      errors.push('line ' + (b.lineNo || '?') + ' (' + b.opcode + '): a hat block can only be the first line of a ' +
+        'script. Put each script in its own add_script operation, or separate the scripts with a blank line.');
+      return;
+    }
+    checkDescriptor(b, 'line ' + (b.lineNo || '?'), 0);
+  });
   return { errors: errors, warnings: warnings };
 }
 
@@ -2246,7 +2896,7 @@ function formatValidationError(errors, scriptText) {
  * @param {object} [runtime] VM runtime，用于扩展积木的动态 schema 解析
  * @returns {string} one DSL line without indentation
  */
-function serializeBlockToDsl(blk, blocks, depth, runtime) {
+function serializeBlockToDsl(blk, blocks, depth, runtime, idOf) {
   depth = depth || 0;
   if (!blk || !blk.opcode) return '';
   const escapeDsl = v => String(v)
@@ -2260,6 +2910,10 @@ function serializeBlockToDsl(blk, blocks, depth, runtime) {
   const nameToken = (prefix, name) => /[\s"\\]/.test(String(name))
     ? prefix + '"' + escapeDsl(name) + '"'
     : prefix + name;
+  // %参数名：名称含空白、引号或反斜杠时用带引号的形式（%"how high"），解析端才能原样读回
+  const argToken = name => /[\s"\\]/.test(String(name))
+    ? '%"' + escapeDsl(name) + '"'
+    : '%' + name;
 
   // Value of whatever sits in one input slot, as a DSL token.
   const tokenForInput = (inputName) => {
@@ -2297,10 +2951,12 @@ function serializeBlockToDsl(blk, blocks, depth, runtime) {
     if (sub.opcode === 'argument_reporter_string_number' || sub.opcode === 'argument_reporter_boolean') {
       const f = sub.fields && sub.fields.VALUE;
       const nm = f ? (typeof f === 'object' ? f.value : f) : '';
-      return '%' + String(nm == null ? '' : nm);
+      return argToken(nm == null ? '' : nm);
     }
     if (depth > 6) return '(' + sub.opcode + ')'; // pathological nesting guard
-    return '(' + serializeBlockToDsl(sub, blocks, depth + 1, runtime) + ')';
+    // idOf：给嵌套的 reporter 标上编号时使用，写成 ([b12] opcode …)；不传则与原来一样
+    return '(' + (idOf ? '[' + idOf(sub.id) + '] ' : '') +
+      serializeBlockToDsl(sub, blocks, depth + 1, runtime, idOf) + ')';
   };
 
   const tokenForField = (fieldName) => {
@@ -2338,17 +2994,26 @@ function serializeBlockToDsl(blk, blocks, depth, runtime) {
     try { argIds = JSON.parse(mutation.argumentids || '[]'); } catch (e) { argIds = []; }
     if (!Array.isArray(argIds)) argIds = [];
     const callParts = ['call', quote(proccode)];
+    // 空的参数槽如果后面还有实参，必须写成 () 占位，否则后面的实参会在解析时左移一格
+    let pendingEmpty = 0;
     argIds.forEach(argId => {
       const token = tokenForInput(argId);
-      // null 只有空的 %b 会遇到（无输入可序列化），此时省略该 token
-      if (token !== null) callParts.push(token);
+      if (token === null) {
+        pendingEmpty++;
+        return;
+      }
+      while (pendingEmpty > 0) {
+        callParts.push('()');
+        pendingEmpty--;
+      }
+      callParts.push(token);
     });
     return callParts.join(' ');
   }
   if (blk.opcode === 'argument_reporter_string_number' || blk.opcode === 'argument_reporter_boolean') {
     const f = blk.fields && blk.fields.VALUE;
     const nm = f ? (typeof f === 'object' ? f.value : f) : '';
-    return '%' + String(nm == null ? '' : nm);
+    return argToken(nm == null ? '' : nm);
   }
 
   const parts = [blk.opcode];
@@ -2359,6 +3024,15 @@ function serializeBlockToDsl(blk, blocks, depth, runtime) {
   const usedFields = {};
 
   if (schema && Array.isArray(schema.args)) {
+    // 空的布尔槽如果后面还有实参，要写成 () 占位：以前直接跳过，读回的
+    // (operator_and (operator_lt 1 2)) 再应用时，operator_lt 会落到第一个操作数的位置
+    let pendingEmpty = 0;
+    const flushEmpty = () => {
+      while (pendingEmpty > 0) {
+        parts.push('()');
+        pendingEmpty--;
+      }
+    };
     for (let i = 0; i < schema.args.length; i++) {
       const argDef = schema.args[i];
       let token = null;
@@ -2377,9 +3051,13 @@ function serializeBlockToDsl(blk, blocks, depth, runtime) {
       // A boolean slot is legitimately empty; anything else needs a placeholder or
       // every later token would shift one slot left when parsed back.
       if (token === null) {
-        if (argDef.bool) continue;
+        if (argDef.bool) {
+          pendingEmpty++;
+          continue;
+        }
         token = argDef.kind === 'field' || argDef.shadow === 'text' ? '""' : '0';
       }
+      flushEmpty();
       parts.push(token);
     }
   } else {
@@ -2582,23 +3260,26 @@ function parseScratchDSL(scriptText, target) {
   const parsedLines = [];
   for (let li = 0; li < rawLines.length; li++) {
     const line = rawLines[li];
-    // Normalize: convert leading tabs to 2 spaces each for indent calculation
+    // 缩进按"列数"记录（tab 算两个空格）。层级不在这里折算，而是在建树时按相对关系
+    // 确定：只要比 C 形积木缩进得更深，就算作它的内部。以前按"缩进列数 ÷ 2 取整"折算，
+    // 缩进 1 格的积木会被挪到循环外面，一次缩进两级也会悄悄改变归属。
     const indentMatch = line.match(/^[\t ]*/);
-    const indentRaw = indentMatch ? indentMatch[0] : '';
-    const indentSpaces = indentRaw.replace(/\t/g, '  ').length;
-    const indent = Math.floor(indentSpaces / 2);
-    const trimmed = line.replace(/^[\t ]+/, '').replace(/\s+$/, '');
+    const indent = indentMatch ? indentMatch[0].replace(/\t/g, '  ').length : 0;
+    const trimmed = line.replace(/^[\t ]+/, '').replace(DSL_BLOCK_ID_RE, '').replace(/\s+$/, '');
     if (trimmed.length === 0 || trimmed.charAt(0) === '#') continue;
     parsedLines.push({ indent, content: trimmed, lineNo: li + 1 });
   }
 
   if (parsedLines.length === 0) {
-    return { hat: { opcode: 'event_whenflagclicked', inputs: {}, fields: {} }, blocks: [], defines, warnings, errors };
+    return { hat: { opcode: 'event_whenflagclicked', inputs: {}, fields: {} }, hatExplicit: false, blocks: [], defines, warnings, errors };
   }
 
   // Determine hat. First line (indent 0) is the hat if it looks like one.
+  // hatExplicit 区分"文本第一行就是 hat"和"没写 hat、自动补绿旗"：insert_blocks 和
+  // 替换循环体只接受前一种情况之外的普通积木，以前靠文本是否以 "event_" 开头来猜。
   const firstLine = parsedLines[0];
   let hatDescriptor;
+  let hatExplicit;
   let bodyStartIdx;
   if (isDefineLine(firstLine.content)) {
     // define 行是自定义积木的 hat：proccode/参数表由 parseDefineLine 扫描得出，
@@ -2607,6 +3288,7 @@ function parseScratchDSL(scriptText, target) {
     hatDescriptor = { opcode: 'procedures_definition', inputs: {}, fields: {}, proc: node.proc, lineNo: firstLine.lineNo };
     defines.push(node.proc);
     bodyStartIdx = 1;
+    hatExplicit = true;
   } else {
     let firstParsed;
     try {
@@ -2614,12 +3296,16 @@ function parseScratchDSL(scriptText, target) {
     } catch (e) {
       throw new Error('line ' + firstLine.lineNo + ': ' + e.message + ' (near: "' + firstLine.content.substring(0, 60) + '")');
     }
-    const isFirstHat = firstParsed.opcode.indexOf('event_') === 0 || firstParsed.opcode === 'control_start_as_clone';
-    if (isFirstHat) {
-      if (!resolveBlockSchema(firstParsed.opcode, runtime)) {
-        warnings.push('line ' + firstLine.lineNo + ': unknown opcode "' + firstParsed.opcode + '" (not in OPCODE_SCHEMA, block may not work correctly)');
-      }
-      hatDescriptor = mapArgsToDescriptor(firstParsed.opcode, firstParsed.args, runtime);
+    const canonical = canonicalOpcode(firstParsed.opcode, runtime);
+    if (canonical && canonical !== firstParsed.opcode) {
+      warnings.push('line ' + firstLine.lineNo + ': opcode "' + firstParsed.opcode + '" was written as "' + canonical + '".');
+      firstParsed.opcode = canonical;
+    }
+    // 是不是 hat 由积木定义决定：event_ 开头的并不都是 hat（event_broadcast 是普通积木）
+    hatExplicit = isHatOpcode(firstParsed.opcode, runtime);
+    if (hatExplicit) {
+      hatDescriptor = mapArgsToDescriptor(firstParsed.opcode, firstParsed.args, runtime, warnings);
+      hatDescriptor.lineNo = firstLine.lineNo;
       bodyStartIdx = 1;
     } else {
       hatDescriptor = { opcode: 'event_whenflagclicked', inputs: {}, fields: {} };
@@ -2629,10 +3315,12 @@ function parseScratchDSL(scriptText, target) {
 
   // Build the body tree using a stack.
   const rootNodes = [];
-  const stack = []; // entries: {node, indent, inElse}
+  const stack = []; // entries: {node, indent, inElse}；indent 是该 C 形积木自己的缩进列数
   let prevNode = null;
   let prevIndent = 0;
   let prevHadSubstack = false;
+  // 刚出现的 "else" 所属的 C 形积木：用来检查它下面的第一块积木有没有缩进
+  let pendingElse = null;
   for (let bi = bodyStartIdx; bi < parsedLines.length; bi++) {
     const { indent, content, lineNo } = parsedLines[bi];
 
@@ -2644,13 +3332,24 @@ function parseScratchDSL(scriptText, target) {
       for (let sj = stack.length - 1; sj >= 0; sj--) {
         const entrySchema = resolveBlockSchema(stack[sj].node.opcode, runtime);
         if (stack[sj].indent === indent && entrySchema && entrySchema.substack2) {
-          stack[sj].inElse = true;
+          if (stack[sj].inElse) {
+            errors.push('line ' + lineNo + ': 同一个积木出现了两个 "else"，一个 if-else 只能有一个 else 分支。');
+          } else {
+            stack[sj].inElse = true;
+          }
+          pendingElse = stack[sj];
           elseMatched = true;
           break;
         }
       }
       if (!elseMatched) {
         errors.push('line ' + lineNo + ': "else" 没有匹配到同缩进的 if/if_else 积木。');
+      }
+      if (elseMatched) {
+        // 把"前一块积木"视为这个 C 形积木本身，下一行缩进得更深时不会被误判为"缩进在没有内部空间的积木下"
+        prevNode = pendingElse.node;
+        prevIndent = pendingElse.indent;
+        prevHadSubstack = true;
       }
       continue;
     }
@@ -2670,10 +3369,13 @@ function parseScratchDSL(scriptText, target) {
       } catch (e) {
         throw new Error('line ' + lineNo + ': ' + e.message + ' (near: "' + content.substring(0, 60) + '")');
       }
-      const schema = resolveBlockSchema(parsed.opcode, runtime);
-      if (!schema) {
-        warnings.push('line ' + lineNo + ': unknown opcode "' + parsed.opcode + '" (not in OPCODE_SCHEMA, block may not work correctly)');
+      // 大小写写错的 opcode 按标准写法应用（Motion_MoveSteps → motion_movesteps）并说明
+      const canonical = canonicalOpcode(parsed.opcode, runtime);
+      if (canonical && canonical !== parsed.opcode) {
+        warnings.push('line ' + lineNo + ': opcode "' + parsed.opcode + '" was written as "' + canonical + '".');
+        parsed.opcode = canonical;
       }
+      const schema = resolveBlockSchema(parsed.opcode, runtime);
       hasSubstack = !!(schema && (schema.substack === true || schema.substack2 === true));
       node = {
         opcode: parsed.opcode,
@@ -2686,6 +3388,15 @@ function parseScratchDSL(scriptText, target) {
     node.indent = indent;
     node.lineNo = lineNo;
 
+    // "else" 下面的第一块积木必须比 else 缩进得更深。不缩进的话它会成为 if 之后的
+    // 顶层积木、无条件执行——积木看起来在 else 里，实际完全不是。
+    if (pendingElse && indent <= pendingElse.indent) {
+      errors.push('line ' + lineNo + ': "' + node.opcode + '" is not indented under "else", so it would run after the ' +
+        pendingElse.node.opcode + ' block instead of inside its else branch. Indent it by two more spaces, or remove ' +
+        'the "else" line if it should run unconditionally.');
+    }
+    pendingElse = null;
+
     // Indenting under a block with no body slot would otherwise be silently dropped:
     // the line just becomes a sibling and the model never learns its nesting was lost.
     if (prevNode && indent > prevIndent && !prevHadSubstack) {
@@ -2697,7 +3408,7 @@ function parseScratchDSL(scriptText, target) {
     prevIndent = indent;
     prevHadSubstack = hasSubstack;
 
-    // Pop until top has indent < current indent.
+    // 弹出所有缩进不小于当前行的 C 形积木：它们的内部到此结束
     while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
       stack.pop();
     }
@@ -2706,6 +3417,11 @@ function parseScratchDSL(scriptText, target) {
       rootNodes.push(node);
     } else {
       const top = stack[stack.length - 1];
+      // 缩进不是两个空格的整数倍时提示一下；积木仍按"更深的缩进属于内部"归位
+      if ((indent - top.indent) % 2 !== 0) {
+        warnings.push('line ' + lineNo + ': "' + node.opcode + '" is indented by ' + (indent - top.indent) +
+          ' space(s) inside "' + top.node.opcode + '"; use two spaces per level.');
+      }
       if (top.inElse) {
         top.node.substack2.push(node);
       } else {
@@ -2718,7 +3434,7 @@ function parseScratchDSL(scriptText, target) {
     }
   }
 
-  const blocks = rootNodes.map(node => convertNode(node, runtime));
+  const blocks = rootNodes.map(node => convertNode(node, runtime, warnings));
   // %参数 引用：按最近 define 的参数类型翻转 reporter 类型；define 体外引用记错误。
   // define hat 的身体是根节点列表，因此用它的参数表遍历全部根块。
   let hatProcMap = null;
@@ -2727,7 +3443,7 @@ function parseScratchDSL(scriptText, target) {
   }
   applyArgumentRefs(hatDescriptor, null, errors);
   blocks.forEach(b => applyArgumentRefs(b, hatProcMap, errors));
-  return { hat: hatDescriptor, blocks, defines, warnings, errors };
+  return { hat: hatDescriptor, hatExplicit, blocks, defines, warnings, errors };
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -2906,6 +3622,95 @@ const captureUndoState = vm => {
 const SOURCE_CODE_REFRESH_DELAY = 300;
 
 /**
+ * 把一段 DSL 文本按空行拆成多个脚本，全部解析并校验。任何一段有问题都返回失败，
+ * 调用方据此保证"出错时工程不被改动"。源代码面板的"应用到积木"和 AI 的 add_script
+ * 共用这一入口，两边对"一段文本里有多个脚本"的理解保持一致。
+ *
+ * @param {string} text DSL 文本，空行分隔多个脚本
+ * @param {object} target 目标（角色或舞台）
+ * @param {object} [options] replacesExisting: true 表示应用后会替换该角色已有的全部
+ *   脚本（源代码面板），此时 call 引用了文本之外的 define 要给出"调用将悬空"的警告
+ * @returns {{success: boolean, parsedScripts?: object[], chunks?: string[],
+ *            warnings: string[], error?: string, scriptIndex?: number}}
+ */
+function parseAndValidateDslScripts (text, target, options) {
+  const opts = options || {};
+  const chunks = splitDslScripts(text);
+  const warnings = [];
+
+  // 1. 解析全部脚本（define/call 的行级解析错误在这里抛出）
+  const parsedScripts = [];
+  for (let i = 0; i < chunks.length; i++) {
+    let parsed;
+    try {
+      parsed = parseScratchDSL(chunks[i], target);
+    } catch (e) {
+      return {
+        success: false, warnings, scriptIndex: i + 1,
+        error: 'DSL parse error: ' + (e.message || String(e)) + '\nScript text (first 500 chars):\n' + chunks[i].substring(0, 500)
+      };
+    }
+    parsedScripts.push(parsed);
+  }
+
+  // 2. 组装自定义积木注册表：VM 现有 define 为底，本批文本 define 覆盖（先查重）。
+  //    call 与 define 之间的参数槽靠 argumentids 对齐，构建时必须用同一套 id。
+  const vmRegistry = collectProcRegistry(target);
+  const registry = new Map(vmRegistry);
+  const textDefineProccodes = [];
+  for (let i = 0; i < parsedScripts.length; i++) {
+    const defines = parsedScripts[i].defines || [];
+    for (let di = 0; di < defines.length; di++) {
+      const proc = defines[di];
+      if (textDefineProccodes.indexOf(proc.proccode) >= 0) {
+        return {
+          success: false, warnings, scriptIndex: i + 1,
+          error: '重复定义自定义积木 "' + proc.proccode + '"：同一批文本中 define 了两次。'
+        };
+      }
+      textDefineProccodes.push(proc.proccode);
+    }
+  }
+  if (textDefineProccodes.length > 0) {
+    parsedScripts.forEach(parsed => registerTextDefines(registry, parsed.defines));
+  }
+  // registry 挂到每个 parsed，校验与构建共用同一套参数 id。
+  parsedScripts.forEach(parsed => { parsed.procRegistry = registry; });
+
+  // 3. call 悬空警告：define 只存在于 VM（本批文本没有）时，替换全部脚本会把它删掉。
+  if (opts.replacesExisting) {
+    parsedScripts.forEach(parsed => {
+      const walkCalls = desc => {
+        if (!desc || typeof desc !== 'object' || !desc.opcode) return;
+        if (desc.opcode === 'procedures_call' &&
+            textDefineProccodes.indexOf(desc.proccode) < 0 &&
+            vmRegistry.has(desc.proccode)) {
+          warnings.push('call 引用 "' + desc.proccode +
+            '"：其 define 不在本次文本中，应用（替换全部脚本）后该定义会被删除，调用将悬空。');
+        }
+        (desc.substack || []).forEach(walkCalls);
+        (desc.substack2 || []).forEach(walkCalls);
+      };
+      if (parsed.hat) walkCalls(parsed.hat);
+      (descs => descs.forEach(walkCalls))(parsed.blocks || []);
+    });
+  }
+
+  // 4. 校验全部通过后才返回成功，避免留下半套脚本。
+  for (let i = 0; i < parsedScripts.length; i++) {
+    const validation = validateParsedScript(parsedScripts[i], target);
+    if (validation.errors.length > 0) {
+      return {
+        success: false, warnings, scriptIndex: i + 1,
+        error: formatValidationError(validation.errors, chunks[i])
+      };
+    }
+    warnings.push(...(parsedScripts[i].warnings || []), ...(validation.warnings || []));
+  }
+  return { success: true, parsedScripts, chunks, warnings };
+}
+
+/**
  * 把「源代码Beta」面板的文本应用到 target：按空行拆成多个脚本段，逐段
  * 解析（parseScratchDSL）并校验（validateParsedScript），全部通过后一次性
  * 替换 target 的全部顶层脚本（先删后建，与 AI 助手 addScript 相同的构建
@@ -2918,81 +3723,24 @@ const SOURCE_CODE_REFRESH_DELAY = 300;
  *            warnings?: string[], error?: string}}
  */
 function applyDslTextToTarget(vm, target, text) {
-  const chunks = String(text == null ? '' : text)
-    .split(/\n[ \t]*\n/)
-    .map(chunk => chunk.replace(/^\s+|\s+$/g, ''))
-    // 只含注释/空白的段不生成任何积木，直接跳过
-    .filter(chunk => chunk.split('\n').some(line => {
-      const trimmed = line.trim();
-      return trimmed.length > 0 && trimmed.charAt(0) !== '#';
-    }));
-
-  // 1. 解析全部脚本段（define/call 的行级解析错误在这里抛出）
-  const parsedScripts = [];
-  const warnings = [];
-  for (let i = 0; i < chunks.length; i++) {
-    let parsed;
-    try {
-      parsed = parseScratchDSL(chunks[i], target);
-    } catch (e) {
-      return { success: false, error: 'DSL 解析错误（第 ' + (i + 1) + ' 个脚本）：' + (e.message || String(e)) };
-    }
-    parsedScripts.push(parsed);
-  }
-
-  // 2. 组装自定义积木注册表：VM 现有 define 为底，本批文本 define 覆盖（先查重）。
-  //    替换全部脚本会删掉 VM 里旧 define，所以文本 define 必须重新分配参数 id。
-  const vmRegistry = collectProcRegistry(target);
-  const registry = new Map(vmRegistry);
-  const textDefineProccodes = [];
-  for (let i = 0; i < parsedScripts.length; i++) {
-    const defines = parsedScripts[i].defines || [];
-    for (let di = 0; di < defines.length; di++) {
-      const proc = defines[di];
-      if (textDefineProccodes.indexOf(proc.proccode) >= 0) {
-        return { success: false, error: '重复定义自定义积木 "' + proc.proccode + '"：同一批文本中 define 了两次。' };
-      }
-      textDefineProccodes.push(proc.proccode);
-    }
-  }
-  if (textDefineProccodes.length > 0) {
-    parsedScripts.forEach(parsed => registerTextDefines(registry, parsed.defines));
-  }
-
-  // 3. registry 挂到每个 parsed，校验与构建共用同一套参数 id。
-  parsedScripts.forEach(parsed => { parsed.procRegistry = registry; });
-
-  // 4. call 悬空警告：define 只存在于 VM（本批文本没有）时，替换全部脚本会把它删掉。
-  parsedScripts.forEach(parsed => {
-    const walkCalls = desc => {
-      if (!desc || typeof desc !== 'object' || !desc.opcode) return;
-      if (desc.opcode === 'procedures_call' &&
-          textDefineProccodes.indexOf(desc.proccode) < 0 &&
-          vmRegistry.has(desc.proccode)) {
-        warnings.push('call 引用 "' + desc.proccode +
-          '"：其 define 不在本次文本中，应用（替换全部脚本）后该定义会被删除，调用将悬空。');
-      }
-      (desc.substack || []).forEach(walkCalls);
-      (desc.substack2 || []).forEach(walkCalls);
+  const checked = parseAndValidateDslScripts(text, target, { replacesExisting: true });
+  const chunks = checked.chunks || [];
+  const warnings = checked.warnings;
+  if (!checked.success) {
+    return {
+      success: false,
+      error: '第 ' + checked.scriptIndex + ' 个脚本：' + checked.error
     };
-    if (parsed.hat) walkCalls(parsed.hat);
-    (parsed.blocks || []).forEach(walkCalls);
-  });
-
-  // 5. 校验全部通过后才动 VM，避免留下半套脚本。
-  for (let i = 0; i < parsedScripts.length; i++) {
-    const validation = validateParsedScript(parsedScripts[i], target);
-    if (validation.errors.length > 0) {
-      return { success: false, error: formatValidationError(validation.errors, chunks[i]) };
-    }
-    warnings.push(...(parsedScripts[i].warnings || []), ...(validation.warnings || []));
   }
+  const parsedScripts = checked.parsedScripts;
 
   // 全部构建成功后再动 VM：删除现有顶层脚本（Blocks.deleteBlock 会递归
   // 删除子积木与 shadow），再创建新积木。
   const allBlocks = [];
+  // 旧脚本马上会被全部替换，摆放新脚本时不用避开它们；同一批的脚本之间互相避开
+  const reserved = [];
   parsedScripts.forEach(parsed => {
-    buildScriptBlocks(parsed, target).blocks.forEach(b => allBlocks.push(b));
+    buildScriptBlocks(parsed, target, { reserved: reserved, ignoreExisting: true }).blocks.forEach(b => allBlocks.push(b));
   });
   const topLevelIds = Object.keys(target.blocks._blocks).filter(id => {
     const b = target.blocks._blocks[id];
@@ -3009,6 +3757,557 @@ function applyDslTextToTarget(vm, target, text) {
     blocks: allBlocks.length,
     warnings: warnings.length ? warnings : undefined
   };
+}
+
+/** 把积木记录数组变成 {id: 积木} 的映射，供 dslLinesFromBlocks 使用。 */
+function recordsById (records) {
+  const map = {};
+  (records || []).forEach(record => { if (record && record.id) map[record.id] = record; });
+  return map;
+}
+
+/**
+ * 把一段脚本（从顶层积木开始的整条链，含 C 形积木的各个分支）序列化成 DSL 行。
+ * 输出与 collectTargetDsl 中的单个脚本一致。blockMap 既可以是 VM 里的
+ * target.blocks._blocks，也可以是刚构建、尚未创建的积木记录。
+ * idOf：可选，传入时每块积木（含嵌套的 reporter）前面带上它的编号，写成 "[b12] opcode …"。
+ */
+function dslLinesFromBlocks (blockMap, topId, runtime, idOf) {
+  const lines = [];
+  const visited = {};
+  const emit = (blk, ind) => {
+    if (!blk || !blk.opcode || visited[blk.id]) return;
+    visited[blk.id] = true;
+    lines.push('  '.repeat(ind) + (idOf ? '[' + idOf(blk.id) + '] ' : '') +
+      serializeBlockToDsl(blk, blockMap, 0, runtime, idOf));
+    ['SUBSTACK', 'SUBSTACK2'].forEach((key, index) => {
+      const input = blk.inputs && blk.inputs[key];
+      if (!input || !input.block || !blockMap[input.block]) return;
+      if (index === 1) lines.push('  '.repeat(ind) + 'else');
+      let sub = blockMap[input.block];
+      while (sub) {
+        emit(sub, ind + 1);
+        sub = sub.next ? blockMap[sub.next] : null;
+      }
+    });
+    if (blk.next && blockMap[blk.next]) {
+      if (blk.opcode === 'procedures_definition') {
+        // define 的身体挂在 next 链上，按缩进一级输出，重新解析时才能回到 define 体内
+        let sub = blockMap[blk.next];
+        while (sub) {
+          emit(sub, ind + 1);
+          sub = sub.next ? blockMap[sub.next] : null;
+        }
+      } else {
+        emit(blockMap[blk.next], ind);
+      }
+    }
+  };
+  emit(blockMap[topId], 0);
+  return lines;
+}
+
+/** 一个角色里某个脚本的 DSL 文本；topId 是这个脚本的顶层积木。 */
+function serializeScriptDsl (target, topId, withIds) {
+  const runtime = target && target.runtime;
+  return dslLinesFromBlocks(target.blocks._blocks, topId, runtime, withIds ? blockId => tidOfBlock(runtime, blockId) : undefined)
+    .join('\n');
+}
+
+/* ── 积木编号与工程快照（AI 助手每轮对话拿到的工程上下文） ── */
+
+/**
+ * 积木编号（tid）的分配记录。编号按积木在 VM 里的真实 id 分配：同一个 id 在这个编辑器里
+ * 始终得到同一个编号，模型引用过的编号在后续对话里保持有效；编号只增不减，
+ * 被删除的积木的编号不会再分配给别的积木。
+ *
+ * 记录按 runtime 分开保存（WeakMap），换一个 VM 实例就从头开始。
+ */
+const aiTidRegistries = new WeakMap();
+
+function aiTidRegistry (runtime) {
+  if (!runtime || typeof runtime !== 'object') return null;
+  let registry = aiTidRegistries.get(runtime);
+  if (!registry) {
+    registry = { byBlockId: new Map(), byTid: new Map(), next: 1 };
+    aiTidRegistries.set(runtime, registry);
+  }
+  return registry;
+}
+
+/** 积木的编号；第一次见到这块积木时分配一个新编号。 */
+function tidOfBlock (runtime, blockId) {
+  const registry = aiTidRegistry(runtime);
+  if (!registry || !blockId) return null;
+  let tid = registry.byBlockId.get(blockId);
+  if (!tid) {
+    tid = 'b' + registry.next;
+    registry.next++;
+    registry.byBlockId.set(blockId, tid);
+    registry.byTid.set(tid, blockId);
+  }
+  return tid;
+}
+
+/** 编号对应的积木 id。 */
+function blockIdOfTid (runtime, tid) {
+  const registry = aiTidRegistry(runtime);
+  return registry ? (registry.byTid.get(tid) || null) : null;
+}
+
+const SNAPSHOT_VALUE_MAX_CHARS = 80;
+const SNAPSHOT_LIST_PREVIEW_ITEMS = 5;
+
+/**
+ * 生成 AI 助手用的工程快照：每个角色的全部脚本，写成与模型提交脚本时相同的 DSL，
+ * 每块积木前面带它的编号（[b12]）。模型读到的格式和它要写的格式一致，比原来的 JSON
+ * 形式小得多，并且可以照着快照直接引用某一块积木。
+ *
+ * @param {object} vm
+ * @returns {?{header: string, selected: string,
+ *             sprites: Array<{name: string, dsl: string, scriptCount: number, scriptHeads: string[]}>,
+ *             mapping: Object<string, {blockId: string, sprite: string}>}}
+ *   mapping：编号 → 积木。每个角色单独一段，由 AI 助手按体积决定给模型看全文还是只看摘要。
+ */
+function buildAiProjectSnapshot (vm) {
+  const runtime = vm && vm.runtime;
+  if (!runtime) return null;
+  const clip = value => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    return text.length > SNAPSHOT_VALUE_MAX_CHARS ? text.slice(0, SNAPSHOT_VALUE_MAX_CHARS) + '…' : text;
+  };
+  const targets = (runtime.targets || []).filter(t => t.isOriginal);
+  const stage = targets.find(t => t.isStage) || null;
+  const ordered = stage ? [stage].concat(targets.filter(t => t !== stage)) : targets.slice();
+
+  // ── 开头：当前选中的角色、变量、列表、广播、扩展 ──
+  const variables = [];
+  const lists = [];
+  const broadcasts = [];
+  ordered.forEach(target => {
+    const owner = target.isStage ? null : target.getName();
+    const where = owner ? ' (' + owner + ')' : '';
+    Object.keys(target.variables || {}).forEach(id => {
+      const variable = target.variables[id];
+      if (!variable) return;
+      if (variable.type === 'list') {
+        lists.push(variable.name + where + ' (' + ((Array.isArray(variable.value) ? variable.value.length : 0)) + ' items)');
+      } else if (variable.type === 'broadcast_msg') {
+        if (broadcasts.indexOf(variable.name) === -1) broadcasts.push(variable.name);
+      } else {
+        variables.push(variable.name + where + ' = ' + clip(variable.value));
+      }
+    });
+  });
+  const headerLines = [];
+  let selected = '';
+  try {
+    // vm.editingTarget 是编辑器里当前选中的角色；runtime 那份只在挂上渲染器之后才会同步
+    const editing = vm.editingTarget || runtime.getEditingTarget();
+    selected = editing ? editing.getName() : '';
+  } catch (e) {
+    selected = '';
+  }
+  if (selected) headerLines.push('Selected in the editor: ' + selected);
+  if (variables.length) headerLines.push('Variables: ' + variables.join(', '));
+  if (lists.length) headerLines.push('Lists: ' + lists.join(', '));
+  if (broadcasts.length) headerLines.push('Broadcasts: ' + broadcasts.map(name => '"' + name + '"').join(', '));
+  try {
+    const loaded = vm.extensionManager && vm.extensionManager._loadedExtensions;
+    const ids = loaded ? Array.from(loaded.keys()) : [];
+    if (ids.length) headerLines.push('Extensions: ' + ids.join(', '));
+  } catch (e) {
+    // 读不到已加载的扩展不影响快照的其余部分
+  }
+
+  // ── 每个角色的脚本 ──
+  const sprites = [];
+  const mapping = {};
+  ordered.forEach(target => {
+    const name = target.isStage ? 'Stage' : target.getName();
+    const blockMap = target.blocks._blocks;
+    const topIds = Object.keys(blockMap).filter(id => {
+      const block = blockMap[id];
+      return block && block.topLevel && block.parent === null && !block.shadow;
+    });
+    const parts = [];
+    const scriptHeads = [];
+    topIds.forEach(topId => {
+      const lines = dslLinesFromBlocks(blockMap, topId, runtime, blockId => tidOfBlock(runtime, blockId));
+      if (!lines.length) return;
+      parts.push(lines.join('\n'));
+      scriptHeads.push(lines[0].replace(/^ */, ''));
+    });
+    sprites.push({
+      name: name,
+      dsl: parts.join('\n\n'),
+      scriptCount: scriptHeads.length,
+      scriptHeads: scriptHeads
+    });
+    // 这次的编号 → 积木的对应关系（只收录出现在快照里的积木）
+    const registry = aiTidRegistry(runtime);
+    Object.keys(blockMap).forEach(blockId => {
+      const tid = registry.byBlockId.get(blockId);
+      if (tid) mapping[tid] = { blockId: blockId, sprite: name };
+    });
+  });
+  return {
+    header: headerLines.join('\n'),
+    selected: selected,
+    sprites: sprites,
+    mapping: mapping
+  };
+}
+
+/** 某块积木所在脚本的顶层积木 id（沿 parent 向上，直到顶层积木）。 */
+function scriptTopId (target, blockId) {
+  const blocks = target.blocks;
+  let id = blockId;
+  let guard = 0;
+  while (id && guard++ < 10000) {
+    const block = blocks.getBlock(id);
+    if (!block) return null;
+    if (block.topLevel) return id;
+    id = block.parent;
+  }
+  return null;
+}
+
+/**
+ * 让原本指向 oldId 的位置改指向 newId：上一块的 next、C 形积木的分支或输入槽，
+ * 或者（被替换的本来就是顶层积木时）由 newId 接替它的顶层身份和画布位置。
+ * newId 为 null 表示断开引用。
+ */
+function relinkParent (target, oldId, newId) {
+  const blocks = target.blocks;
+  const old = blocks.getBlock(oldId);
+  if (!old) return;
+  const parent = old.parent ? blocks.getBlock(old.parent) : null;
+  if (parent) {
+    if (parent.next === oldId) {
+      parent.next = newId;
+      return;
+    }
+    const keys = Object.keys(parent.inputs || {});
+    for (let i = 0; i < keys.length; i++) {
+      const input = parent.inputs[keys[i]];
+      if (input && input.block === oldId) {
+        input.block = newId;
+        return;
+      }
+    }
+    return;
+  }
+  if (newId && old.topLevel) {
+    const replacement = blocks.getBlock(newId);
+    if (replacement) {
+      replacement.topLevel = true;
+      replacement.x = old.x;
+      replacement.y = old.y;
+      if (blocks._scripts.indexOf(newId) < 0) blocks._scripts.push(newId);
+    }
+  }
+}
+
+/**
+ * 估算一段脚本在积木区占用的矩形。积木的真实尺寸要等 Blockly 渲染后才知道，
+ * 这里按 DSL 文本估算：宽度取最长的一行，高度按行数。宁可估大一点，重叠比留白更糟。
+ */
+function estimateScriptBox (lines, x, y) {
+  let maxUnits = 8;
+  (lines || []).forEach(line => {
+    // 中日韩文字在积木上大约占两个拉丁字符的宽度
+    const units = Array.from(line).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e7f ? 1.8 : 1), 0);
+    if (units > maxUnits) maxUnits = units;
+  });
+  return {
+    x: x || 0,
+    y: y || 0,
+    width: Math.min(1400, Math.max(110, maxUnits * 7.6 + 44)),
+    height: Math.max(44, (lines || []).length * 37 + 14)
+  };
+}
+
+/**
+ * 给新脚本找一个不与已有脚本重叠的位置。候选位置是各个已占矩形的左侧或右侧、
+ * 上沿或下沿，按"越靠上、越靠左越优先"取第一个不重叠的。
+ *
+ * @param {object} target 角色（它的现有脚本都要避开）
+ * @param {string[]} lines 新脚本的 DSL 行，用来估算尺寸
+ * @param {Array<object>} [reserved] 同一批里已经安排好位置、但还没创建的脚本（源代码面板
+ *   会先构建全部脚本再创建，它们此刻还不在 target 里）；本函数会把新脚本加进去
+ * @param {boolean} [ignoreExisting] true 时不考虑 target 里已有的脚本（调用方马上要把它们
+ *   全部替换掉的时候使用）
+ * @returns {{x: number, y: number}}
+ */
+function findFreeScriptPosition (target, lines, reserved, ignoreExisting) {
+  const box = estimateScriptBox(lines);
+  const GAP = 40;
+  const taken = Array.isArray(reserved) ? reserved.slice() : [];
+  const blockMap = !ignoreExisting && target && target.blocks ? target.blocks._blocks : {};
+  Object.keys(blockMap).forEach(id => {
+    const block = blockMap[id];
+    if (!block || !block.topLevel || block.parent !== null || block.shadow) return;
+    taken.push(estimateScriptBox(dslLinesFromBlocks(blockMap, id, target.runtime), block.x, block.y));
+  });
+  const xs = [100];
+  const ys = [100];
+  taken.forEach(occupied => {
+    xs.push(Math.round(occupied.x + occupied.width + GAP));
+    ys.push(Math.round(occupied.y + occupied.height + GAP));
+  });
+  xs.sort((a, b) => a - b);
+  ys.sort((a, b) => a - b);
+  const overlaps = (x, y) => taken.some(occupied =>
+    x < occupied.x + occupied.width + GAP / 2 && x + box.width + GAP / 2 > occupied.x &&
+    y < occupied.y + occupied.height + GAP / 2 && y + box.height + GAP / 2 > occupied.y);
+  let fallback = null;
+  for (let yi = 0; yi < ys.length; yi++) {
+    for (let xi = 0; xi < xs.length; xi++) {
+      if (overlaps(xs[xi], ys[yi])) continue;
+      // 一排排到很右边之后就换行：优先取 x 不超过 2400 的位置，实在没有再退回最靠上的
+      if (xs[xi] <= 2400 || !fallback) fallback = { x: xs[xi], y: ys[yi] };
+      if (xs[xi] <= 2400) {
+        box.x = fallback.x;
+        box.y = fallback.y;
+        if (Array.isArray(reserved)) reserved.push(box);
+        return fallback;
+      }
+    }
+  }
+  const position = fallback || { x: xs[xs.length - 1] + 400, y: ys[ys.length - 1] + 300 };
+  box.x = position.x;
+  box.y = position.y;
+  if (Array.isArray(reserved)) reserved.push(box);
+  return position;
+}
+
+/* ── 运行状态与扩展积木词典（运行反馈工具使用） ── */
+
+const RUNTIME_LIST_PREVIEW_ITEMS = 8;
+const RUNTIME_VALUE_MAX_CHARS = 100;
+
+/**
+ * 读取工程此刻的运行状态：变量的值、列表的长度和前几项、每个角色的位置等属性、
+ * 计时器、问答、是否仍在运行，以及舞台上显示着的监视器。
+ * 模型修改完工程后用它来核对结果，不必为了读几个值调用多次工具。
+ */
+function collectRuntimeState (vm) {
+  const runtime = vm && vm.runtime;
+  if (!runtime) return { running: false, error: 'VM runtime is not available' };
+  const clip = value => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    return text.length > RUNTIME_VALUE_MAX_CHARS ? text.slice(0, RUNTIME_VALUE_MAX_CHARS) + '…' : text;
+  };
+  const variables = [];
+  const lists = [];
+  const sprites = [];
+  const targets = (runtime.targets || []).filter(t => t.isOriginal);
+  targets.forEach(target => {
+    const scope = target.isStage ? 'global' : target.getName();
+    Object.keys(target.variables || {}).forEach(id => {
+      const variable = target.variables[id];
+      if (!variable) return;
+      if (variable.type === 'list') {
+        const items = Array.isArray(variable.value) ? variable.value : [];
+        lists.push({
+          name: variable.name,
+          owner: scope,
+          length: items.length,
+          items: items.slice(0, RUNTIME_LIST_PREVIEW_ITEMS).map(clip),
+          moreItems: Math.max(0, items.length - RUNTIME_LIST_PREVIEW_ITEMS)
+        });
+      } else if (variable.type !== 'broadcast_msg') {
+        variables.push({ name: variable.name, owner: scope, value: clip(variable.value) });
+      }
+    });
+    const costumes = target.getCostumes ? target.getCostumes() : [];
+    const costume = costumes[target.currentCostume];
+    const info = { name: target.isStage ? 'Stage' : target.getName() };
+    if (target.isStage) {
+      info.backdrop = costume ? costume.name : null;
+    } else {
+      info.x = Math.round(target.x);
+      info.y = Math.round(target.y);
+      info.direction = Math.round(target.direction);
+      info.size = Math.round(target.size);
+      info.visible = target.visible;
+      info.costume = costume ? costume.name : null;
+    }
+    sprites.push(info);
+  });
+  // "在运行" = 帧循环在转，并且还有没执行完的线程（与 SOLO 舞台按钮的判断一致）
+  const threads = runtime.threads || [];
+  const statusDone = threads.length ? threads[0].constructor.STATUS_DONE : undefined;
+  const loopRunning = !!(runtime.frameLoop && runtime.frameLoop.running);
+  const running = loopRunning && threads.some(thread => !thread.isKilled && thread.status !== statusDone);
+
+  let monitors = [];
+  try {
+    monitors = getSoloStageOverlays(vm).monitors.map(monitor => ({ label: monitor.label, value: monitor.value }));
+  } catch (e) {
+    // 监视器状态读不到不影响其余信息
+  }
+  const sensing = runtime._primitives && runtime._primitives.sensing;
+  let answer = '';
+  let question = null;
+  try {
+    answer = sensing && typeof sensing.getAnswer === 'function' ? String(sensing.getAnswer()) : '';
+    question = sensing && Array.isArray(sensing._questionList) && sensing._questionList.length
+      ? String(sensing._questionList[0][0]) : null;
+  } catch (e) {
+    // 问答状态读不到就留空
+  }
+  let timer = null;
+  try {
+    timer = Math.round(runtime.ioDevices.clock.projectTimer() * 100) / 100;
+  } catch (e) {
+    // 计时器读不到就留空
+  }
+  return {
+    running: running,
+    question: question,
+    answer: answer,
+    timer: timer,
+    variables: variables,
+    lists: lists,
+    sprites: sprites,
+    monitors: monitors
+  };
+}
+
+/** 扩展积木一个参数的写法提示，格式与系统提示词里的积木词典一致。 */
+function extensionArgHint (arg) {
+  if (arg.bool) return arg.name + ':bool';
+  if (arg.options && arg.options.length) return arg.name + ':' + arg.options.map(option => '"' + option + '"').join('|');
+  if (arg.kind === 'field') return arg.name + ':"name"';
+  if (arg.shadow === 'colour_picker') return arg.name + ':"#rrggbb"';
+  if (arg.shadow === 'text' || arg.kind === 'menu') return arg.name + ':text';
+  return arg.name + ':num';
+}
+
+/**
+ * 已加载扩展的积木词典：每个积木一行，格式与系统提示词里核心积木的词典相同
+ * （opcode 参数1 参数2 …，C 形积木带 [C]）。核心积木已经在词典里，这里不重复。
+ * onlyIds 给定时只列出这些扩展，否则列出全部已加载的扩展。
+ */
+function extensionBlockDictionary (vm, onlyIds) {
+  const runtime = vm && vm.runtime;
+  const info = runtime && Array.isArray(runtime._blockInfo) ? runtime._blockInfo : [];
+  const lines = [];
+  info.forEach(category => {
+    const categoryId = String((category && category.id) || '');
+    if (onlyIds && onlyIds.indexOf(categoryId) === -1) return;
+    const group = [];
+    (category && Array.isArray(category.blocks) ? category.blocks : []).forEach(entry => {
+      if (!entry || !entry.json) return;
+      const opcode = entry.json.opcode || entry.json.type;
+      if (typeof opcode !== 'string' || OPCODE_SCHEMA[opcode]) return;
+      const schema = buildSchemaFromExtensionEntry(entry, category);
+      const hints = schema.args.map(extensionArgHint);
+      let line = '  ' + opcode + (hints.length ? ' ' + hints.join(' ') : '');
+      if (schema.substack && schema.substack2) line += '  [C + else]';
+      else if (schema.substack) line += '  [C]';
+      group.push(line);
+    });
+    if (group.length) {
+      lines.push(((category && category.name) || categoryId || 'extension') + ':');
+      group.forEach(line => lines.push(line));
+      lines.push('');
+    }
+  });
+  return lines.join('\n').replace(/\n$/, '');
+}
+
+/** 从某块积木沿 next 走到这条链的末尾，返回末尾积木的 id。 */
+function endOfStack (blocks, blockId) {
+  let id = blockId;
+  let guard = 0;
+  while (guard++ < 10000) {
+    const block = blocks.getBlock(id);
+    if (!block || !block.next || !blocks.getBlock(block.next)) return id;
+    id = block.next;
+  }
+  return id;
+}
+
+/** firstId 到 lastId 之间（含两端）沿 next 链上的积木数量。 */
+function countBlocksInSpan (blocks, firstId, lastId) {
+  let id = firstId;
+  let count = 0;
+  let guard = 0;
+  while (id && guard++ < 10000) {
+    count++;
+    if (id === lastId) break;
+    const block = blocks.getBlock(id);
+    id = block ? block.next : null;
+  }
+  return count;
+}
+
+/**
+ * 用一批已经解析、校验过的脚本替换 target 里的一个脚本（replace_script 操作）。
+ *
+ * - 新脚本沿用旧脚本在积木区的位置；第一个新脚本的顶层积木沿用旧的积木 id，
+ *   这样工程上下文里的编号保持稳定，改动摘要也能显示为"修改"而不是"删一个、加一个"。
+ * - 全部新积木先在数组里构建，构建成功后才删除旧脚本，构建失败不会丢掉原有的内容。
+ * - 被替换的是自定义积木的定义、且参数个数没变时，沿用原来的参数 id：工程里已有的
+ *   调用是按参数 id 对齐的，换了 id 它们就会传不进参数。
+ *
+ * @returns {number} 创建的积木数
+ */
+function replaceScriptBlocks (target, topId, checked) {
+  const blocks = target.blocks;
+  const oldTop = blocks.getBlock(topId);
+  if (!oldTop) return 0;
+  const runtime = target.runtime;
+  const warnings = [];
+  const oldRegistry = collectProcRegistry(target);
+  const registry = checked.parsedScripts.length ? checked.parsedScripts[0].procRegistry : null;
+  if (oldTop.opcode === 'procedures_definition' && registry) {
+    const oldProccode = oldTop.inputs && oldTop.inputs.custom_block && blocks.getBlock(oldTop.inputs.custom_block.block);
+    const oldProccodeText = oldProccode && oldProccode.mutation ? oldProccode.mutation.proccode : null;
+    checked.parsedScripts.forEach(parsed => {
+      (parsed.defines || []).forEach(proc => {
+        const oldEntry = oldProccodeText === proc.proccode ? oldRegistry.get(proc.proccode) : null;
+        const entry = registry.get(proc.proccode);
+        if (!oldEntry || !entry) return;
+        if (oldEntry.argIds.length === entry.argIds.length) {
+          entry.argIds = oldEntry.argIds.slice();
+        } else {
+          warnings.push('The definition of "' + proc.proccode + '" now has ' + entry.argIds.length +
+            ' argument(s) instead of ' + oldEntry.argIds.length + '. Existing call blocks still pass the old number of arguments; update them too.');
+        }
+      });
+    });
+  }
+  const allBlocks = [];
+  const reserved = [];
+  let firstTopId = null;
+  checked.parsedScripts.forEach((parsed, index) => {
+    const built = buildScriptBlocks(parsed, target, index === 0 ? { x: oldTop.x, y: oldTop.y } : { reserved: reserved });
+    if (index === 0) {
+      firstTopId = built.topId;
+      if (firstTopId) {
+        reserved.push(estimateScriptBox(
+          dslLinesFromBlocks(recordsById(built.blocks), firstTopId, runtime), oldTop.x, oldTop.y));
+      }
+    }
+    built.blocks.forEach(block => allBlocks.push(block));
+  });
+  blocks.deleteBlock(topId);
+  if (firstTopId && firstTopId !== topId) {
+    allBlocks.forEach(block => {
+      if (block.id === firstTopId) block.id = topId;
+      if (block.parent === firstTopId) block.parent = topId;
+    });
+  }
+  allBlocks.forEach(block => blocks.createBlock(block));
+  if (warnings.length) {
+    if (!checked.warnings) checked.warnings = [];
+    checked.warnings.push(...warnings);
+  }
+  return allBlocks.length;
 }
 
 const DesktopHOC = function (WrappedComponent) {
@@ -3119,6 +4418,12 @@ const DesktopHOC = function (WrappedComponent) {
         isStageDetached = false;
         stopFrameStreaming();
       });
+
+      if (typeof EditorPreload.onStageFrameSize === 'function') {
+        EditorPreload.onStageFrameSize((size) => {
+          stageFrameTarget = size;
+        });
+      }
 
       EditorPreload.onDetachedStageInput((inputData) => {
         handleDetachedStageInput(this.props.vm, inputData);
@@ -3429,7 +4734,11 @@ const DesktopHOC = function (WrappedComponent) {
 
       EditorPreload.onRequestProjectJSON((data) => {
         try {
-          const json = this.props.vm.toJSON();
+          // AI 助手现在用的是下面随响应附带的工程快照（带编号的 DSL），不再需要整份工程 JSON。
+          // 大工程的 toJSON 要同步序列化几秒，所以它的请求带 needJson: false 时跳过这一步；
+          // 其它调用方（项目分析等）不带这个标记，照旧拿到 JSON。
+          const needJson = !(data && data.needJson === false);
+          const json = needJson ? this.props.vm.toJSON(null, { allowOptimization: false }) : null;
           // Calculate total asset size from runtime VM objects
           let assetSize = 0;
           let assetCostumeSize = 0;
@@ -3487,6 +4796,10 @@ const DesktopHOC = function (WrappedComponent) {
           EditorPreload.sendProjectJSON({
             requestId: data.requestId,
             projectJSON: json,
+            // 已加载扩展的积木写法，AI 助手把它放进工程上下文（核心积木的词典在系统提示词里）
+            extensionBlocks: extensionBlockDictionary(this.props.vm),
+            // 工程快照：各角色的脚本（带编号的 DSL）、变量等概览、编号与积木的对应关系
+            snapshot: buildAiProjectSnapshot(this.props.vm),
             assetSize: assetSize,
             assetCostumeSize: assetCostumeSize,
             assetSoundSize: assetSoundSize
@@ -3609,9 +4922,15 @@ const DesktopHOC = function (WrappedComponent) {
       if (typeof EditorPreload.onSoloExportProject === 'function') {
         EditorPreload.onSoloExportProject(async (data) => {
           try {
-            const buffer = await this.props.vm.saveProjectSb3('arraybuffer');
+            // 按源文件的扩展名选择格式：.np1 是未压缩工程，必须按 np1 导出。
+            // 以前一律导出 sb3，.np1 文件里会被写进 sb3 的压缩内容。
+            const format = data && data.format === 'np1' ? 'np1' : 'sb3';
+            const buffer = format === 'np1'
+              ? await this.props.vm.saveProjectNp1('arraybuffer')
+              : await this.props.vm.saveProjectSb3('arraybuffer');
             EditorPreload.sendSoloExportProject({
               requestId: data && data.requestId,
+              format: format,
               data: buffer
             });
           } catch (e) {
@@ -3803,8 +5122,13 @@ const DesktopHOC = function (WrappedComponent) {
                 result = { success: false, error: 'Sprite "' + scriptsTargetName + '" not found. Available: ' + available };
                 break;
               }
-              const scripts = collectTargetDsl(target);
-              result = { success: true, data: { spriteName: scriptsTargetName, scriptCount: scripts.length, scripts: scripts } };
+              // 带编号的 DSL：与工程快照同一格式，模型可以直接用返回的编号指定其中的积木
+              const annotatedScripts = collectTargetDsl(target).map(script => ({
+                blockId: script.blockId,
+                dsl: dslLinesFromBlocks(target.blocks._blocks, script.blockId, vm.runtime,
+                  blockId => tidOfBlock(vm.runtime, blockId)).join('\n')
+              }));
+              result = { success: true, data: { spriteName: scriptsTargetName, scriptCount: annotatedScripts.length, scripts: annotatedScripts } };
               break;
             }
             case 'setVariable': {
@@ -4577,28 +5901,25 @@ const DesktopHOC = function (WrappedComponent) {
                   }
                 }
                 if (typeof scriptText !== 'string') { result = { success: false, error: 'Script must be a DSL text string (not ' + typeof scriptText + '). Example: "event_whenflagclicked\\n  motion_movesteps 10"' }; break; }
-                let parsed;
-                try {
-                  parsed = parseScratchDSL(scriptText, target);
-                } catch (parseErr) {
-                  result = { success: false, error: 'DSL parse error: ' + (parseErr.message || String(parseErr)) + '\nScript text (first 500 chars):\n' + scriptText.substring(0, 500) };
+                // 与 execute_operations 的 add_script 走同一个入口：空行分隔多个脚本，
+                // 全部校验通过后才创建积木（半套脚本比没有更糟）。
+                const checkedScript = parseAndValidateDslScripts(scriptText, target);
+                if (!checkedScript.success) {
+                  result = { success: false, error: checkedScript.error };
                   break;
                 }
-                var validation = validateParsedScript(parsed, target);
-                if (validation.errors.length > 0) {
-                  // Refuse before creating anything: a half-built script is worse than none.
-                  result = { success: false, error: formatValidationError(validation.errors, scriptText) };
-                  break;
-                }
-                var allWarnings = (parsed.warnings || []).concat(validation.warnings);
+                var allWarnings = checkedScript.warnings;
 
-                var built = buildScriptBlocks(parsed, target);
-                var allBlocks = built.blocks;
+                var allBlocks = [];
+                const reservedScripts = [];
+                checkedScript.parsedScripts.forEach(function(parsed) {
+                  buildScriptBlocks(parsed, target, { reserved: reservedScripts }).blocks.forEach(function(b) { allBlocks.push(b); });
+                });
                 allBlocks.forEach(function(b) { target.blocks.createBlock(b); });
                 vm.runtime.emitProjectChanged();
                 vm.emitWorkspaceUpdate();
                 vm.emitTargetsUpdate();
-                result = { success: true, data: { targetName: targetName, blocksAdded: allBlocks.length, warnings: allWarnings.length ? allWarnings : undefined } };
+                result = { success: true, data: { targetName: targetName, scriptsAdded: checkedScript.parsedScripts.length, blocksAdded: allBlocks.length, warnings: allWarnings.length ? allWarnings : undefined } };
               } catch (e2) {
                 result = {
                   success: false,
@@ -4630,6 +5951,9 @@ const DesktopHOC = function (WrappedComponent) {
                       return { blockId: entry.blockId, target: mappedTarget };
                     }
                   }
+                  // 编号也可以不来自这次请求附带的映射表：get_sprite_scripts 的返回值和
+                  // 上一条改动摘要都会给出编号（包括本轮新建的积木）。按编辑器自己的编号记录查。
+                  const knownBlockId = blockIdOfTid(vm.runtime, tid);
                   // 指定了 sprite 时先只在该角色里找，找不到不跨角色兜底，
                   // 避免把别的角色里碰巧相同的 id 删掉
                   let candidates = [];
@@ -4639,6 +5963,9 @@ const DesktopHOC = function (WrappedComponent) {
                   }
                   if (!candidates.length) candidates = vm.runtime.targets;
                   for (const candidate of candidates) {
+                    if (knownBlockId && candidate.blocks.getBlock(knownBlockId)) {
+                      return { blockId: knownBlockId, target: candidate };
+                    }
                     if (candidate.blocks.getBlock(tid)) {
                       return { blockId: tid, target: candidate };
                     }
@@ -4651,8 +5978,287 @@ const DesktopHOC = function (WrappedComponent) {
                 }
 
 
+                // ── 会改动积木的操作：执行前后各拍一次该角色的脚本快照，结果里带上改动摘要 ──
+                const SCRIPT_MUTATING_OPS = ['add_script', 'insert_blocks', 'delete_block', 'modify_input',
+                  'replace_script', 'wrap_blocks', 'delete_script', 'duplicate_script'];
+                const SCRIPT_SUMMARY_MAX_CHARS = 6000;
+                /** 某个角色全部脚本的 DSL：{顶层积木 id: 文本} */
+                const snapshotScripts = target => {
+                    const snapshot = {};
+                    const blockMap = target.blocks._blocks;
+                    Object.keys(blockMap).forEach(id => {
+                        const block = blockMap[id];
+                        if (block && block.topLevel && block.parent === null && !block.shadow) {
+                            // 带编号：改动摘要里的新积木因此马上有编号可用，模型可以在同一轮里继续修改它们
+                            snapshot[id] = serializeScriptDsl(target, id, true);
+                        }
+                    });
+                    return snapshot;
+                };
+                const clipScript = text => (text.length > SCRIPT_SUMMARY_MAX_CHARS
+                  ? text.slice(0, SCRIPT_SUMMARY_MAX_CHARS) + '\n…' : text);
+                /** 一次操作改动了哪些脚本：新增、修改、删除 */
+                const describeScriptChange = (anchor, before) => {
+                    if (!anchor || !before) return undefined;
+                    const after = snapshotScripts(anchor.target);
+                    const scripts = [];
+                    Object.keys(after).forEach(id => {
+                        if (!Object.prototype.hasOwnProperty.call(before, id)) {
+                            scripts.push({ status: 'added', script: clipScript(after[id]) });
+                        } else if (before[id] !== after[id]) {
+                            scripts.push({ status: 'changed', before: clipScript(before[id]), script: clipScript(after[id]) });
+                        }
+                    });
+                    Object.keys(before).forEach(id => {
+                        if (!Object.prototype.hasOwnProperty.call(after, id)) {
+                            scripts.push({ status: 'removed', before: clipScript(before[id]) });
+                        }
+                    });
+                    return {
+                        sprite: anchor.target.getName(),
+                        added: scripts.filter(s => s.status === 'added').length,
+                        changed: scripts.filter(s => s.status === 'changed').length,
+                        removed: scripts.filter(s => s.status === 'removed').length,
+                        scripts: scripts
+                    };
+                };
+                /** 这次操作涉及的角色（改动摘要只拍它） */
+                const opAnchor = op => {
+                    if (op.type === 'add_script') {
+                        const target = getTarget(op.sprite);
+                        return target ? { target: target } : null;
+                    }
+                    if (op.type === 'duplicate_script') {
+                        const target = getTarget(op.to_sprite || op.target_sprite);
+                        return target ? { target: target } : null;
+                    }
+                    if (op.targetId || op.firstId) {
+                        const resolved = resolveBlockId(op.targetId || op.firstId, op.sprite);
+                        return resolved ? { target: resolved.target } : null;
+                    }
+                    return null;
+                };
+
+                /** 把 DSL 文本整理好返回；旧式的积木对象先转成 DSL 文本；其它类型返回 null */
+                const opDslText = (value, target) => {
+                    if (typeof value === 'string') return value;
+                    if (value && typeof value === 'object') {
+                        try {
+                            return convertBlockObjToDsl(value, 0, target && target.runtime).join('\n');
+                        } catch (e) {
+                            return null;
+                        }
+                    }
+                    return null;
+                };
+
+                /**
+                 * 只检查、不改动工程。返回 {error} 表示这项操作不合法；dryRun 时另外返回
+                 * {preview} 给模型看将要写入的内容。检查通过返回 null。
+                 */
+                function precheckOperation (op) {
+                    const type = op.type;
+                    const notFound = (id, what) => 'Block tid not found: ' + id + '. Pass the tid from the project context or the blockId returned by get_sprite_scripts.';
+                    if (type === 'add_script') {
+                        const target = getTarget(op.sprite);
+                        if (!target) return { error: 'Sprite not found: ' + op.sprite };
+                        const text = opDslText(op.script, target);
+                        if (text === null) return { error: 'The "script" field MUST be a DSL text string like "event_whenflagclicked\\n  motion_movesteps 10", NOT a JSON object.' };
+                        const checked = parseAndValidateDslScripts(text, target);
+                        if (!checked.success) return { error: checked.error };
+                        return { preview: { script: checked.chunks.join('\n\n'), warnings: checked.warnings.length ? checked.warnings : undefined } };
+                    }
+                    if (type === 'replace_script') {
+                        const resolved = resolveBlockId(op.targetId, op.sprite);
+                        if (!resolved) return { error: notFound(op.targetId, 'script') };
+                        const text = opDslText(op.script, resolved.target);
+                        if (text === null) return { error: 'The "script" field MUST be a DSL text string.' };
+                        const checked = parseAndValidateDslScripts(text, resolved.target);
+                        if (!checked.success) return { error: checked.error };
+                        return { preview: { script: checked.chunks.join('\n\n'), warnings: checked.warnings.length ? checked.warnings : undefined } };
+                    }
+                    if (type === 'duplicate_script') {
+                        const source = resolveBlockId(op.targetId, op.sprite);
+                        if (!source) return { error: notFound(op.targetId, 'script') };
+                        const destination = getTarget(op.to_sprite || op.target_sprite);
+                        if (!destination) return { error: 'Sprite not found: ' + (op.to_sprite || op.target_sprite) + '. Pass "to_sprite" with the name of the sprite that should receive the copy.' };
+                        return null;
+                    }
+                    if (type === 'wrap_blocks') {
+                        const problem = checkWrapBlocks(op);
+                        return problem ? { error: problem } : null;
+                    }
+                    if (type === 'insert_blocks') {
+                        const resolved = resolveBlockId(op.targetId, op.sprite);
+                        if (!resolved) return { error: notFound(op.targetId, 'block') };
+                        const text = opDslText(op.blocks !== undefined ? op.blocks : op.script, resolved.target);
+                        if (text === null || text === '') return { error: 'No blocks provided. Pass "blocks" as DSL text, e.g. "looks_say \\"hi\\"\ncontrol_wait 1".' };
+                        let parsed;
+                        try {
+                            parsed = parseScratchDSL(text, resolved.target);
+                        } catch (parseErr) {
+                            return { error: 'DSL parse error: ' + (parseErr.message || String(parseErr)) + '\nBlocks text:\n' + text.substring(0, 400) };
+                        }
+                        if (parsed.hatExplicit) return { error: 'insert_blocks takes body blocks only; "' + parsed.hat.opcode + '" is a hat block. Use add_script to create a new script.' };
+                        const validation = validateParsedScript({ hat: null, blocks: parsed.blocks }, resolved.target);
+                        if (validation.errors.length > 0) return { error: formatValidationError(validation.errors, text) };
+                        return { preview: { blocks: text, warnings: validation.warnings.length ? validation.warnings : undefined } };
+                    }
+                    if (type === 'modify_input') {
+                        return checkModifyInput(op);
+                    }
+                    if (type === 'delete_block' || type === 'delete_script') {
+                        const resolved = resolveBlockId(op.targetId, op.sprite);
+                        if (!resolved) return { error: notFound(op.targetId, 'block') };
+                        return null;
+                    }
+                    if (type === 'add_comment' || type === 'delete_comment' || type === 'explain') {
+                        if (op.targetId && !resolveBlockId(op.targetId, op.sprite)) return { error: notFound(op.targetId, 'block') };
+                        return null;
+                    }
+                    return { error: 'Unknown operation type: ' + type + '. Valid types: add_script, insert_blocks, replace_script, wrap_blocks, delete_block, delete_script, duplicate_script, modify_input, add_comment, delete_comment, explain.' };
+                }
+
+                /** wrap_blocks 的检查（预检和真正执行共用）。返回错误文字或 null。 */
+                function checkWrapBlocks (op) {
+                    const first = resolveBlockId(op.firstId || op.targetId, op.sprite);
+                    if (!first) return 'Block tid not found: ' + (op.firstId || op.targetId) + '. Pass the tid of the first block to wrap.';
+                    const target = first.target;
+                    const firstBlock = target.blocks.getBlock(first.blockId);
+                    if (!firstBlock) return 'Block not found';
+                    if (isHatOpcode(firstBlock.opcode, target.runtime)) {
+                        return 'The first block to wrap cannot be a hat block. Leave the hat in place and wrap the blocks below it.';
+                    }
+                    const lastId = op.lastId ? (resolveBlockId(op.lastId, op.sprite) || {}).blockId : null;
+                    if (op.lastId && !lastId) return 'Block tid not found: ' + op.lastId + ' (lastId).';
+                    // lastId 必须在 firstId 下方的同一条链上
+                    let cursor = first.blockId;
+                    let reached = false;
+                    let guard = 0;
+                    while (cursor && guard++ < 10000) {
+                        if (cursor === lastId) { reached = true; break; }
+                        const block = target.blocks.getBlock(cursor);
+                        cursor = block ? block.next : null;
+                    }
+                    // 没写 lastId 时包到这条链的末尾，一定成立
+                    if (op.lastId && !reached) {
+                        return 'lastId is not in the same stack below firstId. Both must be in the same list of blocks.';
+                    }
+                    const wrapperText = String(op.wrapper || '').trim();
+                    let parsed;
+                    try {
+                        parsed = parseScratchDSL(wrapperText, target);
+                    } catch (parseErr) {
+                        return 'wrapper DSL parse error: ' + (parseErr.message || String(parseErr));
+                    }
+                    const schema = parsed.blocks.length === 1 ? resolveBlockSchema(parsed.blocks[0].opcode, target.runtime) : null;
+                    if (parsed.hatExplicit || parsed.blocks.length !== 1 || !schema || !schema.substack) {
+                        return 'wrapper must be a single C-block line such as "control_forever", "control_repeat 10" or "control_if (…)", with an empty body.';
+                    }
+                    return null;
+                }
+
+                /** modify_input 的检查（预检）。返回 {error}、{preview} 或 null。 */
+                function checkModifyInput (op) {
+                    const resolved = resolveBlockId(op.targetId, op.sprite);
+                    if (!resolved) return { error: 'Block tid not found: ' + op.targetId + '. Pass the tid from the project context or the blockId returned by get_sprite_scripts.' };
+                    const inputName = op.inputName || op.fieldName || op.field_name;
+                    const block = resolved.target.blocks.getBlock(resolved.blockId);
+                    if (!block) return { error: 'Block not found' };
+                    const blockSchema = resolveBlockSchema(block.opcode, resolved.target.runtime);
+                    const isSubstack = inputName === 'SUBSTACK' || inputName === 'SUBSTACK2';
+                    if (typeof inputName !== 'string' || inputName === '') return { error: 'inputName is required. ' + block.opcode + ' takes: ' + describeBlockArgs(block.opcode, resolved.target.runtime) + '.' };
+                    const argDef = isSubstack ? null : schemaArgFor(block.opcode, inputName, resolved.target.runtime);
+                    if (blockSchema && !isSubstack && !argDef) return { error: block.opcode + ' has no input named "' + inputName + '". Valid: ' + describeBlockArgs(block.opcode, resolved.target.runtime) };
+                    if (isSubstack && typeof op.value === 'string') {
+                        let parsedSub;
+                        try {
+                            parsedSub = parseScratchDSL(op.value, resolved.target);
+                        } catch (parseErr) {
+                            return { error: 'SUBSTACK DSL parse error: ' + (parseErr.message || String(parseErr)) + '\nText (first 300 chars): ' + op.value.substring(0, 300) };
+                        }
+                        if (parsedSub.hatExplicit) return { error: 'The body of ' + block.opcode + ' cannot start with a hat block ("' + parsedSub.hat.opcode + '").' };
+                        const validation = validateParsedScript({ hat: null, blocks: parsedSub.blocks }, resolved.target);
+                        if (validation.errors.length > 0) return { error: formatValidationError(validation.errors, op.value) };
+                        return { preview: { inputName: inputName, blocks: op.value } };
+                    }
+                    const valueDsl = op.valueDsl !== undefined ? op.valueDsl : op.value_dsl;
+                    if (valueDsl !== undefined && valueDsl !== null) {
+                        let tokens;
+                        try {
+                            tokens = tokenizeArgs(String(valueDsl));
+                        } catch (parseErr) {
+                            return { error: 'valueDsl could not be parsed: ' + (parseErr.message || String(parseErr)) };
+                        }
+                        if (tokens.length !== 1) return { error: 'valueDsl must be exactly one expression, for example "(operator_add $score 1)", "$score" or "5"; got ' + tokens.length + ' tokens.' };
+                        return { preview: { inputName: inputName, valueDsl: String(valueDsl) } };
+                    }
+                    return null;
+                }
+
+                const dryRun = params.dryRun === true || params.dry_run === true;
+
+                // ── 第一步：整批预检 ──
+                // 任何一项的 DSL 不合法、或它指向的积木不存在，整批都不执行。
+                // 以前是逐项执行：前一项被校验拒绝、后面的照常应用，一次请求只改了一半。
+                const precheckFailures = [];
+                const previews = [];
+                for (let i = 0; i < operations.length; i++) {
+                    const operation = operations[i];
+                    if (!operation || typeof operation !== 'object') {
+                        precheckFailures.push({ index: i, type: null, error: 'Each operation must be an object with a "type".' });
+                        continue;
+                    }
+                    const outcome = precheckOperation(operation);
+                    if (outcome && outcome.error) precheckFailures.push({ index: i, type: operation.type, error: outcome.error });
+                    else if (outcome) previews.push({ index: i, preview: outcome.preview });
+                }
+                if (precheckFailures.length) {
+                    operations.forEach((operation, i) => {
+                        const failure = precheckFailures.find(item => item.index === i);
+                        if (failure) {
+                            opResults.push({ index: i, type: failure.type, success: false, error: failure.error });
+                        } else {
+                            opResults.push({
+                                index: i, type: operation && operation.type, success: false, skipped: true,
+                                error: 'Not executed: another operation in this batch failed validation, so nothing in this batch was applied.'
+                            });
+                        }
+                    });
+                    result = {
+                        success: false,
+                        data: { results: opResults, applied: 0, failed: precheckFailures.length, skipped: operations.length - precheckFailures.length }
+                    };
+                    break;
+                }
+                // dryRun：只返回将要写入的内容，不改动工程
+                if (dryRun) {
+                    operations.forEach((operation, i) => {
+                        const preview = previews.find(item => item.index === i);
+                        opResults.push(Object.assign({ index: i, type: operation.type, success: true, dryRun: true }, preview ? preview.preview : {}));
+                    });
+                    result = { success: true, data: { results: opResults, applied: 0, failed: 0, skipped: 0, dryRun: true } };
+                    break;
+                }
+
+                // ── 第二步：按顺序执行 ──
+                // 某一项执行失败时，后面的操作不再执行：它们可能依赖这一项的结果。
+                let appliedCount = 0;
+                let failedCount = 0;
+                let skippedCount = 0;
+                let batchStopped = false;
                 for (let opIdx = 0; opIdx < operations.length; opIdx++) {
                   const op = operations[opIdx];
+                  if (batchStopped) {
+                      opResults.push({
+                          index: opIdx, type: op && op.type, success: false, skipped: true,
+                          error: 'Not executed: an earlier operation in this batch failed, so the rest of the batch was stopped.'
+                      });
+                      skippedCount++;
+                      continue;
+                  }
+                  const anchor = SCRIPT_MUTATING_OPS.indexOf(op.type) >= 0 ? opAnchor(op) : null;
+                  const scriptsBefore = anchor ? snapshotScripts(anchor.target) : null;
                   try {
                     switch (op.type) {
                       case 'add_script': {
@@ -4670,20 +6276,21 @@ const DesktopHOC = function (WrappedComponent) {
                           }
                         }
                         if (typeof scriptText !== 'string') { opResults.push({ index: opIdx, type: 'add_script', success: false, error: 'Script must be a DSL text string (not ' + typeof scriptText + '). Example: "event_whenflagclicked\\n  motion_movesteps 10"' }); break; }
-                        let parsed;
-                        try {
-                          parsed = parseScratchDSL(scriptText, target);
-                        } catch (parseErr) {
-                          opResults.push({ index: opIdx, type: 'add_script', success: false, error: 'DSL parse error: ' + (parseErr.message || String(parseErr)) + '\nScript text (first 500 chars):\n' + scriptText.substring(0, 500) });
+                        // 空行分隔的多个脚本各自成为一个独立的积木堆。以前整段文本按一个脚本解析，
+                        // 第二个 hat 会被串进第一个脚本的积木链，它的积木改由第一个 hat 触发。
+                        // 任何一段校验不通过，整段文本都不应用。
+                        const checkedAdd = parseAndValidateDslScripts(scriptText, target);
+                        if (!checkedAdd.success) {
+                          opResults.push({ index: opIdx, type: 'add_script', success: false, error: checkedAdd.error });
                           break;
                         }
-                        const validation = validateParsedScript(parsed, target);
-                        if (validation.errors.length > 0) {
-                          opResults.push({ index: opIdx, type: 'add_script', success: false, error: formatValidationError(validation.errors, scriptText) });
-                          break;
-                        }
-                        var eoWarnings = (parsed.warnings || []).concat(validation.warnings);
-                        const allBlocks = buildScriptBlocks(parsed, target).blocks;
+                        const eoWarnings = checkedAdd.warnings;
+                        const allBlocks = [];
+                        // 同一次提交的多个脚本互相避开；已有的脚本由 findFreeScriptPosition 负责避开
+                        const reserved = [];
+                        checkedAdd.parsedScripts.forEach(function(parsed) {
+                          buildScriptBlocks(parsed, target, { reserved: reserved }).blocks.forEach(function(b) { allBlocks.push(b); });
+                        });
                         if (allBlocks.length > 0) {
                           try {
                             allBlocks.forEach(function(b) { target.blocks.createBlock(b); });
@@ -4702,7 +6309,12 @@ const DesktopHOC = function (WrappedComponent) {
                             break;
                           }
                         }
-                        opResults.push({ index: opIdx, type: 'add_script', success: true, blocksCreated: allBlocks.length, warnings: eoWarnings.length ? eoWarnings : undefined });
+                        opResults.push({
+                          index: opIdx, type: 'add_script', success: true,
+                          scriptsCreated: checkedAdd.parsedScripts.length,
+                          blocksCreated: allBlocks.length,
+                          warnings: eoWarnings.length ? eoWarnings : undefined
+                        });
                         break;
                       }
                       case 'insert_blocks': {
@@ -4740,10 +6352,11 @@ const DesktopHOC = function (WrappedComponent) {
                           opResults.push({ index: opIdx, type: 'insert_blocks', success: false, error: 'DSL parse error: ' + (parseErr.message || String(parseErr)) + '\nBlocks text:\n' + String(insertText).substring(0, 400) });
                           break;
                         }
-                        // Inserted fragments are bodies, not scripts: an implicit green-flag hat
-                        // would silently become the first inserted block.
+                        // Inserted fragments are bodies, not scripts. 文本第一行就是 hat 的明确拒绝。
+                        // 以前靠"文本是否以 event_ 开头"来判断，把 event_broadcast 这样的普通
+                        // 堆叠积木也当成 hat 拒绝了，而广播恰好经常是插入内容的第一块积木。
                         const insBody = { hat: null, blocks: parsedIns.blocks, warnings: parsedIns.warnings };
-                        if (parsedIns.hat && String(insertText).replace(/^[	 ]+/, '').indexOf('event_') === 0) {
+                        if (parsedIns.hatExplicit) {
                           opResults.push({ index: opIdx, type: 'insert_blocks', success: false, error: 'insert_blocks takes body blocks only; "' + parsedIns.hat.opcode + '" is a hat block. Use add_script to create a new script.' });
                           break;
                         }
@@ -4756,6 +6369,7 @@ const DesktopHOC = function (WrappedComponent) {
                           opResults.push({ index: opIdx, type: 'insert_blocks', success: false, error: formatValidationError(insValidation.errors, insertText) });
                           break;
                         }
+                        const insWarnings = (parsedIns.warnings || []).concat(insValidation.warnings);
                         const insBuilt = buildScriptBlocks(insBody, target, { topLevel: false });
                         const firstBlock = insBuilt.blocks.filter(function(b) { return !b.shadow; })[0];
                         if (!firstBlock || !insBuilt.lastId) {
@@ -4778,7 +6392,7 @@ const DesktopHOC = function (WrappedComponent) {
                           index: opIdx, type: 'insert_blocks', success: true,
                           blocksInserted: insBuilt.blocks.filter(function(b) { return !b.shadow; }).length,
                           position: position,
-                          warnings: insValidation.warnings.length ? insValidation.warnings : undefined
+                          warnings: insWarnings.length ? insWarnings : undefined
                         });
                         break;
                       }
@@ -4790,7 +6404,33 @@ const DesktopHOC = function (WrappedComponent) {
                         const blocks = target.blocks;
                         const block = blocks.getBlock(blockId);
                         if (!block) { opResults.push({ index: opIdx, type: 'delete_block', success: false, error: 'Block not found' }); break; }
-                        const mode = op.mode || 'with_children';
+                        // 删除模式：
+                        //   with_body（默认）删除本块和它内部的积木，下方的积木保留并接回原来的位置
+                        //   only         只删除本块，内部的积木留在原处顶替它；if-else 必须用 keepBranch 指定保留哪个分支
+                        //   rest         连同下方的全部积木一起删除（删除整个脚本时使用）
+                        // 旧名称继续可用：with_children 等同 rest，block_only 等同 only。
+                        // 以前的默认值是 with_children：模型想删除单独一块积木时，它下面的整段脚本
+                        // 会一起消失；对 if-else 使用 block_only 时，两个分支还会被依次接在一起、
+                        // 无条件执行。
+                        const rawMode = op.mode || 'with_body';
+                        const mode = rawMode === 'with_children' ? 'rest' : (rawMode === 'block_only' ? 'only' : rawMode);
+                        if (['with_body', 'only', 'rest'].indexOf(mode) < 0) {
+                          opResults.push({ index: opIdx, type: 'delete_block', success: false, error: 'Invalid mode "' + rawMode + '". Use one of: with_body, only, rest.' });
+                          break;
+                        }
+                        const hasIfBranch = !!(block.inputs && block.inputs.SUBSTACK && block.inputs.SUBSTACK.block &&
+                          blocks.getBlock(block.inputs.SUBSTACK.block));
+                        const hasElseBranch = !!(block.inputs && block.inputs.SUBSTACK2 && block.inputs.SUBSTACK2.block &&
+                          blocks.getBlock(block.inputs.SUBSTACK2.block));
+                        const keepBranch = op.keepBranch !== undefined ? op.keepBranch : op.keep_branch;
+                        if (mode === 'only' && hasIfBranch && hasElseBranch && keepBranch !== 'if' && keepBranch !== 'else') {
+                          opResults.push({
+                            index: opIdx, type: 'delete_block', success: false,
+                            error: block.opcode + ' has two branches. With mode "only", pass keepBranch "if" or "else" to ' +
+                              'choose the branch that stays in the script; the other branch is deleted together with the block.'
+                          });
+                          break;
+                        }
 
                         // 找到「谁引用了这块」：父块的 next、C 块的 SUBSTACK/SUBSTACK2、
                         // 或普通输入槽。删掉之后必须更新这些引用，否则 VM 里留下悬空
@@ -4835,7 +6475,7 @@ const DesktopHOC = function (WrappedComponent) {
                         const isValueBlock = parentLink && parentLink.via === 'input' &&
                           parentLink.inputName !== 'SUBSTACK' && parentLink.inputName !== 'SUBSTACK2';
 
-                        if (mode === 'with_children') {
+                        if (mode === 'rest') {
                           // vm 的 deleteBlock 会递归删除 next 链和所有输入子块
                           //（包括 body 与 shadow），一步到位。
                           detachFromParent(null);
@@ -4843,19 +6483,40 @@ const DesktopHOC = function (WrappedComponent) {
                         } else if (isValueBlock) {
                           detachFromParent(null);
                           blocks.deleteBlock(blockId);
+                        } else if (mode === 'with_body') {
+                          // 删除本块及其内部，下方的积木接回原来的位置。直接调用 deleteBlock 会把
+                          // 下方的整条链一起删掉，所以先让下方的积木顶替本块，再摘掉本块的 next。
+                          const successorId = block.next && blocks.getBlock(block.next) ? block.next : null;
+                          detachFromParent(successorId);
+                          if (successorId) {
+                            const successor = blocks.getBlock(successorId);
+                            successor.parent = block.parent || null;
+                            if (!block.parent && block.topLevel) {
+                              // 被删的是顶层的 hat：下方的积木成为一段没有 hat 的独立积木堆，继承画布位置
+                              successor.topLevel = true;
+                              successor.x = block.x;
+                              successor.y = block.y;
+                              if (blocks._scripts.indexOf(successorId) < 0) blocks._scripts.push(successorId);
+                            }
+                          }
+                          block.next = null;
+                          blocks.deleteBlock(blockId);
                         } else {
-                          // block_only：只删这一块，重连邻居。
+                          // mode "only"：只删这一块，重连邻居。
                           // vm 的 deleteBlock 是递归删除，直接调会把后面的整条链
                           // 误删掉 —— 必须先把块从链上摘干净再删。
                           const parentId = block.parent;
-                          // 占位块：C 块由 body 顶替（else 分支接在 body 末尾），
-                          // 普通块由 next 顶替。
+                          // 占位块：C 块由（保留下来的那个分支的）body 顶替，
+                          // 普通块由 next 顶替。另一个分支随本块一起删除——以前会把 else
+                          // 分支接在 if 分支后面，两个分支于是都会无条件执行。
+                          const keptInput = hasIfBranch && hasElseBranch
+                            ? (keepBranch === 'else' ? 'SUBSTACK2' : 'SUBSTACK')
+                            : (hasIfBranch ? 'SUBSTACK' : 'SUBSTACK2');
                           let firstId = null;
                           let lastId = null;
                           let fromBody = false;
-                          if (block.inputs && block.inputs.SUBSTACK && block.inputs.SUBSTACK.block &&
-                              blocks.getBlock(block.inputs.SUBSTACK.block)) {
-                            firstId = block.inputs.SUBSTACK.block;
+                          if (hasIfBranch || hasElseBranch) {
+                            firstId = block.inputs[keptInput].block;
                             fromBody = true;
                           } else if (block.next && blocks.getBlock(block.next)) {
                             firstId = block.next;
@@ -4867,21 +6528,6 @@ const DesktopHOC = function (WrappedComponent) {
                               const last = blocks.getBlock(lastId);
                               if (!last || !last.next || !blocks.getBlock(last.next)) break;
                               lastId = last.next;
-                            }
-                            if (fromBody && block.inputs.SUBSTACK2 && block.inputs.SUBSTACK2.block &&
-                                blocks.getBlock(block.inputs.SUBSTACK2.block)) {
-                              // else 分支整条接到主 body 末尾
-                              const elseFirst = block.inputs.SUBSTACK2.block;
-                              const last = blocks.getBlock(lastId);
-                              if (last) last.next = elseFirst;
-                              blocks.getBlock(elseFirst).parent = lastId;
-                              lastId = elseFirst;
-                              guard = 0;
-                              while (guard++ < 10000) {
-                                const last2 = blocks.getBlock(lastId);
-                                if (!last2 || !last2.next || !blocks.getBlock(last2.next)) break;
-                                lastId = last2.next;
-                              }
                             }
                           }
                           detachFromParent(firstId);
@@ -4905,11 +6551,10 @@ const DesktopHOC = function (WrappedComponent) {
                             }
                           }
                           // 摘除链引用后再删：此时 deleteBlock 只会清掉自身与
-                          // 残余的输入子块（未接管的 shadow 等）
+                          // 没有被接管的输入子块（另一个分支、未接管的 shadow 等）
                           block.next = null;
-                          if (block.inputs) {
-                            delete block.inputs.SUBSTACK;
-                            delete block.inputs.SUBSTACK2;
+                          if (block.inputs && fromBody) {
+                            delete block.inputs[keptInput];
                           }
                           blocks.deleteBlock(blockId);
                         }
@@ -4926,106 +6571,343 @@ const DesktopHOC = function (WrappedComponent) {
                         const blockId = resolved.blockId;
                         const block = target.blocks.getBlock(blockId);
                         if (!block) { opResults.push({ index: opIdx, type: 'modify_input', success: false, error: 'Block not found' }); break; }
-                        const inputName = op.inputName;
+                        const inputName = op.inputName || op.fieldName || op.field_name;
                         const value = op.value;
+                        // valueDsl：按 DSL 写法给出的新值，例如 "(operator_add $score 1)"、"$score"、"5"。
+                        // 以前的 value 只能是字面量，写成 DSL 时会被原样当成一段文字放进槽里。
+                        const valueDsl = op.valueDsl !== undefined ? op.valueDsl : op.value_dsl;
                         const oldInput = block.inputs[inputName];
-                        // Reject an input name the block doesn't have; otherwise the value goes
-                        // into a slot Scratch never renders and the model thinks it succeeded.
-                        const inputSchema = OPCODE_SCHEMA[block.opcode];
-                        if (inputSchema && inputName !== 'SUBSTACK' && inputName !== 'SUBSTACK2' &&
-                            !schemaArgFor(block.opcode, inputName)) {
-                          opResults.push({
-                            index: opIdx, type: 'modify_input', success: false,
-                            error: block.opcode + ' has no input named "' + inputName + '". Valid: ' +
-                              (inputSchema.args.map(function(a) { return a.name; }).join(', ') || 'none') +
-                              (inputSchema.substack ? ', SUBSTACK' : '') + (inputSchema.substack2 ? ', SUBSTACK2' : '')
-                          });
+                        const blockSchema = resolveBlockSchema(block.opcode, target && target.runtime);
+                        const isSubstack = inputName === 'SUBSTACK' || inputName === 'SUBSTACK2';
+                        const modWarnings = [];
+                        // 整个过程分两步：先确定新值并检查它是否合法，全部通过后才改动工程。
+                        // 以前是先删掉槽里原有的积木再处理新值，新值有问题（语法错误、是 hat、
+                        // 被放进了布尔槽）时原有的内容已经丢了，操作却可能还返回成功。
+                        const fail = message => {
+                          opResults.push({ index: opIdx, type: 'modify_input', success: false, error: message });
+                        };
+                        if (typeof inputName !== 'string' || inputName === '') {
+                          fail('inputName is required. ' + block.opcode + ' takes: ' + describeBlockArgs(block.opcode, target && target.runtime) + '.');
                           break;
                         }
-                        function deleteOldShadow() {
-                          if (oldInput && oldInput.shadow) {
-                            target.blocks.deleteBlock(oldInput.shadow);
-                          }
-                          if (oldInput && oldInput.block) {
-                            target.blocks.deleteBlock(oldInput.block);
-                          }
-                          if (oldInput && typeof oldInput === 'object' && oldInput.block === oldInput.shadow) {
-                            target.blocks.deleteBlock(oldInput.block);
-                          }
+                        // Reject an input name the block doesn't have; otherwise the value goes
+                        // into a slot Scratch never renders and the model thinks it succeeded.
+                        // 扩展积木也要检查：以前只查 OPCODE_SCHEMA，扩展积木上写任何名字都被放行，
+                        // 结果积木上多出一个它没有的输入。
+                        const argDef = isSubstack ? null : schemaArgFor(block.opcode, inputName, target && target.runtime);
+                        if (blockSchema && !isSubstack && !argDef) {
+                          fail(block.opcode + ' has no input named "' + inputName + '". Valid: ' +
+                            describeBlockArgs(block.opcode, target && target.runtime));
+                          break;
                         }
-                        if (typeof value === 'string' && (inputName === 'SUBSTACK' || inputName === 'SUBSTACK2')) {
-                          // DSL text string for SUBSTACK/SUBSTACK2: parse and build chain
-                          deleteOldShadow();
-                          let parsedSub;
-                          try {
-                            parsedSub = parseScratchDSL(value, target);
-                          } catch (parseErr) {
-                            opResults.push({ index: opIdx, type: 'modify_input', success: false, error: 'SUBSTACK DSL parse error: ' + (parseErr.message || String(parseErr)) + '\nText (first 300 chars): ' + value.substring(0, 300) });
-                            break;
+                        const deleteOldInput = () => {
+                          if (!oldInput) return;
+                          // 纯值槽里 block 与 shadow 是同一块，只删一次
+                          if (oldInput.shadow) target.blocks.deleteBlock(oldInput.shadow);
+                          if (oldInput.block && oldInput.block !== oldInput.shadow) {
+                            target.blocks.deleteBlock(oldInput.block);
                           }
-                          const subAllBlocks = [];
-                          let subFirstId = null;
-                          let subPrevId = null;
-                          parsedSub.blocks.forEach(function(blk) {
-                            const subId = buildBlockStructure(blk, target, subAllBlocks);
-                            if (subId) {
-                              const subDef = subAllBlocks.find(function(ab) { return ab.id === subId; });
-                              if (subDef) subDef.parent = subPrevId || blockId;
-                              if (!subFirstId) subFirstId = subId;
-                              if (subPrevId) {
-                                const prevDef = subAllBlocks.find(function(ab) { return ab.id === subPrevId; });
-                                if (prevDef) prevDef.next = subId;
-                              }
-                              subPrevId = subId;
+                        };
+                        // 把新值放进槽位。返回 true 表示已应用；false 表示已经记录了失败原因，工程没有变化。
+                        const applyNewValue = newValue => {
+                          const isReporter = !!(newValue && typeof newValue === 'object' && newValue.opcode);
+                          const isClear = newValue === null || newValue === undefined ||
+                            (newValue && typeof newValue === 'object' && newValue.empty === true);
+                          // 布尔槽只接受 reporter。字面量放进去既不符合积木的形状，Scratch 也不会读取它；
+                          // 以前这条路径会先删掉原有的条件，再把槽留空，仍然返回成功。
+                          if (argDef && argDef.bool && !isReporter && !isClear) {
+                            fail(inputName + ' is a boolean slot, so a literal cannot be placed there. Pass a boolean ' +
+                              'reporter with valueDsl, for example {"inputName":"' + inputName +
+                              '","valueDsl":"(operator_lt $score 5)"}, or null to clear it. The existing condition was kept.');
+                            return false;
+                          }
+                          // 字段（下拉框、变量、列表、广播）：直接修改字段。以前这里只会创建一个影子输入，
+                          // 字段原样不变，操作却返回成功。
+                          if (argDef && argDef.kind === 'field') {
+                            if (isClear || String(newValue).trim() === '') {
+                              fail(inputName + ' cannot be cleared: it is a required field of ' + block.opcode + '.');
+                              return false;
                             }
-                          });
-                          if (subFirstId) {
-                            subAllBlocks.forEach(function(b) { target.blocks.createBlock(b); });
-                            block.inputs[inputName] = { name: inputName, block: subFirstId, shadow: null };
-                          } else {
-                            opResults.push({ index: opIdx, type: 'modify_input', success: false, error: 'SUBSTACK DSL produced no blocks. Text was: ' + value.substring(0, 200) });
-                            break;
+                            const resolved = resolveFieldValue(vm, target, argDef, String(newValue));
+                            if (resolved.error) {
+                              fail(resolved.error);
+                              return false;
+                            }
+                            modWarnings.push(...(resolved.warnings || []));
+                            block.fields[inputName] = resolved.field;
+                            return true;
                           }
-                        } else if (value && typeof value === 'object' && value.opcode && (inputName === 'SUBSTACK' || inputName === 'SUBSTACK2')) {
-                          // Object format for SUBSTACK: build chain and set parent
-                          deleteOldShadow();
-                          const subAllBlocks = [];
-                          const reporterId = buildBlockStructure(value, target, subAllBlocks);
-                          if (reporterId) {
-                            const firstDef = subAllBlocks.find(function(ab) { return ab.id === reporterId; });
-                            if (firstDef) firstDef.parent = blockId;
-                            subAllBlocks.forEach(function(b) { target.blocks.createBlock(b); });
+                          if (isReporter) {
+                            // 与 add_script 相同的校验：拼错的 opcode、放错位置的参数都在这里拦下
+                            if (!VALUE_PRIMITIVE_OPCODES[newValue.opcode]) {
+                              const check = validateParsedScript({ hat: null, blocks: [newValue] }, target);
+                              if (check.errors.length > 0) {
+                                fail('The reporter for ' + inputName + ' was rejected: ' + check.errors.join(' ; '));
+                                return false;
+                              }
+                              modWarnings.push(...check.warnings);
+                            }
+                            const reporterBlocks = [];
+                            const reporterId = buildBlockStructure(newValue, target, reporterBlocks,
+                              collectProcRegistry(target));
+                            if (!reporterId) {
+                              fail('Could not build the reporter for ' + inputName + '.');
+                              return false;
+                            }
+                            deleteOldInput();
+                            reporterBlocks.forEach(function(b) { target.blocks.createBlock(b); });
                             block.inputs[inputName] = { name: inputName, block: reporterId, shadow: null };
+                            return true;
                           }
-                        } else if (value && typeof value === 'object' && value.opcode) {
-                          // Plug a reporter block into the slot
-                          deleteOldShadow();
-                          const reporterBlocks = [];
-                          const reporterId = buildBlockStructure(value, target, reporterBlocks);
-                          if (!reporterId) {
-                            opResults.push({ index: opIdx, type: 'modify_input', success: false, error: 'Could not build reporter for ' + inputName + ': missing opcode' });
-                            break;
+                          // 字面量：由 schema 决定影子积木的类型——颜色是取色器、角度是转盘、菜单是下拉框
+                          let literal = newValue;
+                          if (!isClear && argDef && argDef.kind === 'menu' && argDef.options) {
+                            const resolved = resolveFieldValue(vm, target, argDef, String(newValue));
+                            if (resolved.error) {
+                              fail(resolved.error);
+                              return false;
+                            }
+                            modWarnings.push(...(resolved.warnings || []));
+                            literal = resolved.value;
                           }
-                          const reporterDef = reporterBlocks.find(function(ab) { return ab.id === reporterId; });
-                          if (reporterDef) reporterDef.parent = blockId;
-                          reporterBlocks.forEach(function(b) { target.blocks.createBlock(b); });
-                          block.inputs[inputName] = { name: inputName, block: reporterId, shadow: null };
-                        } else {
-                          // Literal value: let the schema pick the right shadow type so a colour
-                          // stays a colour picker, an angle stays a dial, a menu stays a dropdown.
-                          deleteOldShadow();
-                          const shadowPair = createInputShadow(target, blockId, block.opcode, inputName, value);
+                          if (!isClear && argDef && argDef.shadow === 'colour_picker' && typeof newValue === 'string' &&
+                              !/^#?[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/.test(newValue.trim())) {
+                            modWarnings.push(inputName + ' "' + newValue + '" is not a colour; it was changed to "#0000ff". ' +
+                              'Write colours as "#rrggbb".');
+                          }
+                          const shadowPair = createInputShadow(target, blockId, block.opcode, inputName, literal);
+                          deleteOldInput();
                           if (shadowPair[0]) {
                             target.blocks.createBlock(shadowPair[0]);
                             block.inputs[inputName] = shadowPair[1];
                           } else {
                             delete block.inputs[inputName];
                           }
+                          return true;
+                        };
+
+                        if (isSubstack) {
+                          // ① 替换 C 形积木的内部。先解析、校验并在数组里构建出新积木，全部成功后才替换旧内容。
+                          let bodyText = valueDsl !== undefined ? valueDsl : value;
+                          if (bodyText && typeof bodyText === 'object' && bodyText.opcode) {
+                            bodyText = convertBlockObjToDsl(bodyText, 0, target && target.runtime).join('\n');
+                          }
+                          const clearing = bodyText === undefined || bodyText === null || String(bodyText).trim() === '';
+                          const clearBody = () => {
+                            deleteOldInput();
+                            delete block.inputs[inputName];
+                          };
+                          if (!clearing) {
+                            bodyText = String(bodyText);
+                            let parsedSub;
+                            try {
+                              parsedSub = parseScratchDSL(bodyText, target);
+                            } catch (parseErr) {
+                              fail('SUBSTACK DSL parse error: ' + (parseErr.message || String(parseErr)) +
+                                '\nText (first 300 chars): ' + bodyText.substring(0, 300));
+                              break;
+                            }
+                            // 以前首行是 hat 时会被悄悄丢掉，其余部分照常放进去
+                            if (parsedSub.hatExplicit) {
+                              fail('The body of ' + block.opcode + ' cannot start with a hat block ("' +
+                                parsedSub.hat.opcode + '"). Pass only the blocks that go inside it; use add_script to ' +
+                                'create a new script.');
+                              break;
+                            }
+                            // 与 add_script 相同的校验。以前这条路径不做任何校验，拼错的 opcode 会直接进入工程。
+                            const subBody = { hat: null, blocks: parsedSub.blocks, warnings: parsedSub.warnings };
+                            const subValidation = validateParsedScript(subBody, target);
+                            if (subValidation.errors.length > 0) {
+                              fail(formatValidationError(subValidation.errors, bodyText));
+                              break;
+                            }
+                            modWarnings.push(...(parsedSub.warnings || []), ...subValidation.warnings);
+                            if (subBody.blocks.length === 0) {
+                              clearBody(); // 文本里只有注释：等同于清空
+                            } else {
+                              const subAllBlocks = [];
+                              const subRegistry = procRegistryForParsed(subBody, target);
+                              let subFirstId = null;
+                              let subPrevId = null;
+                              subBody.blocks.forEach(function(blk) {
+                                const subId = buildBlockStructure(blk, target, subAllBlocks, subRegistry);
+                                if (subId) {
+                                  const subDef = subAllBlocks.find(function(ab) { return ab.id === subId; });
+                                  if (subDef) subDef.parent = subPrevId || blockId;
+                                  if (!subFirstId) subFirstId = subId;
+                                  if (subPrevId) {
+                                    const prevDef = subAllBlocks.find(function(ab) { return ab.id === subPrevId; });
+                                    if (prevDef) prevDef.next = subId;
+                                  }
+                                  subPrevId = subId;
+                                }
+                              });
+                              if (!subFirstId) {
+                                fail('The new body could not be built. Text was: ' + bodyText.substring(0, 200));
+                                break;
+                              }
+                              // 到这里新内容已经完整构建，才替换旧的内部
+                              deleteOldInput();
+                              subAllBlocks.forEach(function(b) { target.blocks.createBlock(b); });
+                              block.inputs[inputName] = { name: inputName, block: subFirstId, shadow: null };
+                            }
+                          } else {
+                            clearBody();
+                          }
+                        } else if (valueDsl !== undefined && valueDsl !== null) {
+                          // ② 用 DSL 写法给出新值："(operator_add $score 1)"、"$score"、"5" 都可以
+                          let exprTokens;
+                          try {
+                            exprTokens = tokenizeArgs(String(valueDsl));
+                          } catch (e) {
+                            fail('valueDsl could not be parsed: ' + (e.message || String(e)) +
+                              ' Text: ' + String(valueDsl).substring(0, 200));
+                            break;
+                          }
+                          if (exprTokens.length !== 1) {
+                            fail('valueDsl must be exactly one expression, for example "(operator_add $score 1)", "$score" ' +
+                              'or "5"; got ' + exprTokens.length + ' tokens. Text: ' + JSON.stringify(valueDsl).substring(0, 200));
+                            break;
+                          }
+                          if (!applyNewValue(argToInputValue(exprTokens[0], target && target.runtime, modWarnings))) break;
+                        } else if (!applyNewValue(value)) {
+                          // ③ 字面量、null（清空）或旧式的 reporter 对象
+                          break;
                         }
                         vm.runtime.emitProjectChanged();
                         vm.emitWorkspaceUpdate();
                         vm.emitTargetsUpdate();
-                        opResults.push({ index: opIdx, type: 'modify_input', success: true });
+                        opResults.push({ index: opIdx, type: 'modify_input', success: true, warnings: modWarnings.length ? modWarnings : undefined });
+                        break;
+                      }
+                      case 'replace_script': {
+                        // 整体替换一个已有脚本：新脚本沿用旧脚本在积木区的位置。
+                        const resolved = resolveBlockId(op.targetId, op.sprite);
+                        if (!resolved) { opResults.push({ index: opIdx, type: 'replace_script', success: false, error: 'Script not found: ' + op.targetId + '. Pass the tid of the first block of the script, or of any block inside it.' }); break; }
+                        const target = resolved.target;
+                        const topId = scriptTopId(target, resolved.blockId);
+                        if (!topId || !target.blocks.getBlock(topId)) { opResults.push({ index: opIdx, type: 'replace_script', success: false, error: 'The block is not part of a script, so there is nothing to replace.' }); break; }
+                        const checked = parseAndValidateDslScripts(op.script, target);
+                        if (!checked.success) { opResults.push({ index: opIdx, type: 'replace_script', success: false, error: checked.error }); break; }
+                        const replacedBlocks = replaceScriptBlocks(target, topId, checked);
+                        vm.runtime.emitProjectChanged();
+                        vm.emitWorkspaceUpdate();
+                        vm.emitTargetsUpdate();
+                        opResults.push({
+                          index: opIdx, type: 'replace_script', success: true,
+                          scripts: checked.parsedScripts.length, blocks: replacedBlocks,
+                          warnings: checked.warnings.length ? checked.warnings : undefined
+                        });
+                        break;
+                      }
+                      case 'delete_script': {
+                        // 删除整个脚本（从它的 hat 或第一块积木开始）
+                        const resolved = resolveBlockId(op.targetId, op.sprite);
+                        if (!resolved) { opResults.push({ index: opIdx, type: 'delete_script', success: false, error: 'Script not found: ' + op.targetId + '. Pass the tid of any block in the script.' }); break; }
+                        const target = resolved.target;
+                        const topId = scriptTopId(target, resolved.blockId);
+                        const top = topId ? target.blocks.getBlock(topId) : null;
+                        if (!top) { opResults.push({ index: opIdx, type: 'delete_script', success: false, error: 'The block is not part of a script.' }); break; }
+                        const scriptWarnings = [];
+                        if (top.opcode === 'procedures_definition') {
+                          // 删掉的是自定义积木的定义：还在调用它的积木会失效
+                          const proccode = top.inputs && top.inputs.custom_block && target.blocks.getBlock(top.inputs.custom_block.block);
+                          const proccodeText = proccode && proccode.mutation ? proccode.mutation.proccode : null;
+                          const callers = [];
+                          if (proccodeText) {
+                            Object.keys(target.blocks._blocks).forEach(id => {
+                              const block = target.blocks._blocks[id];
+                              if (block && block.opcode === 'procedures_call' && block.mutation && block.mutation.proccode === proccodeText) callers.push(id);
+                            });
+                          }
+                          if (callers.length) scriptWarnings.push('This script defines the custom block "' + proccodeText + '", which is still called by ' + callers.length + ' block(s) in ' + target.getName() + '. Those calls will do nothing until the block is defined again.');
+                        }
+                        target.blocks.deleteBlock(topId);
+                        vm.runtime.emitProjectChanged();
+                        vm.emitWorkspaceUpdate();
+                        vm.emitTargetsUpdate();
+                        opResults.push({ index: opIdx, type: 'delete_script', success: true, warnings: scriptWarnings.length ? scriptWarnings : undefined });
+                        break;
+                      }
+                      case 'duplicate_script': {
+                        // 把一个脚本复制到另一个角色（也可以复制到同一个角色）
+                        const source = resolveBlockId(op.targetId, op.sprite);
+                        if (!source) { opResults.push({ index: opIdx, type: 'duplicate_script', success: false, error: 'Script not found: ' + op.targetId + '. Pass the tid of any block in the script.' }); break; }
+                        const destinationName = op.to_sprite || op.target_sprite;
+                        const destination = getTarget(destinationName);
+                        if (!destination) { opResults.push({ index: opIdx, type: 'duplicate_script', success: false, error: 'Sprite not found: ' + destinationName + '. Pass "to_sprite" with the name of the sprite that should receive the copy.' }); break; }
+                        const sourceTop = scriptTopId(source.target, source.blockId);
+                        if (!sourceTop) { opResults.push({ index: opIdx, type: 'duplicate_script', success: false, error: 'The block is not part of a script.' }); break; }
+                        const scriptText = serializeScriptDsl(source.target, sourceTop);
+                        const checked = parseAndValidateDslScripts(scriptText, destination);
+                        if (!checked.success) {
+                          opResults.push({
+                            index: opIdx, type: 'duplicate_script', success: false,
+                            error: 'The script was not copied to ' + destinationName + '. ' + checked.error +
+                              (checked.error.indexOf('call 引用的自定义积木') >= 0
+                                ? ' Custom blocks must be defined in the sprite that calls them: copy the "define" script as well, or use develop_extension.'
+                                : '')
+                          });
+                          break;
+                        }
+                        const copiedBlocks = [];
+                        const reservedCopies = [];
+                        checked.parsedScripts.forEach(parsed => {
+                          buildScriptBlocks(parsed, destination, { reserved: reservedCopies }).blocks.forEach(b => copiedBlocks.push(b));
+                        });
+                        copiedBlocks.forEach(b => destination.blocks.createBlock(b));
+                        vm.runtime.emitProjectChanged();
+                        vm.emitWorkspaceUpdate();
+                        vm.emitTargetsUpdate();
+                        opResults.push({
+                          index: opIdx, type: 'duplicate_script', success: true, sprite: destinationName,
+                          blocks: copiedBlocks.length, warnings: checked.warnings.length ? checked.warnings : undefined
+                        });
+                        break;
+                      }
+                      case 'wrap_blocks': {
+                        // 把已有的若干块积木包进一个 C 形积木（"把这几步放进 forever"）
+                        const problem = checkWrapBlocks(op);
+                        if (problem) { opResults.push({ index: opIdx, type: 'wrap_blocks', success: false, error: problem }); break; }
+                        const first = resolveBlockId(op.firstId || op.targetId, op.sprite);
+                        const target = first.target;
+                        const blocks = target.blocks;
+                        const firstId = first.blockId;
+                        const lastId = op.lastId ? resolveBlockId(op.lastId, op.sprite).blockId : endOfStack(blocks, firstId);
+                        const parsed = parseScratchDSL(String(op.wrapper).trim(), target);
+                        // 构建出的只有 wrapper 这一块积木（以及它的影子积木）；它此刻没有内部
+                        const built = buildScriptBlocks({ hat: null, blocks: parsed.blocks }, target, { topLevel: false });
+                        const wrapperId = built.lastId;
+                        if (!wrapperId || !built.blocks.some(b => b.id === wrapperId && !b.shadow)) {
+                          opResults.push({ index: opIdx, type: 'wrap_blocks', success: false, error: 'The wrapper block could not be built.' });
+                          break;
+                        }
+                        const firstBlock = blocks.getBlock(firstId);
+                        const lastBlock = blocks.getBlock(lastId);
+                        const successorId = lastBlock.next;
+                        built.blocks.forEach(b => blocks.createBlock(b));
+                        const wrapperBlock = blocks.getBlock(wrapperId);
+                        // wrapper 顶替第一块积木原来的位置，被包住的积木成为它的内部
+                        relinkParent(target, firstId, wrapperId);
+                        wrapperBlock.parent = firstBlock.parent;
+                        wrapperBlock.next = successorId;
+                        wrapperBlock.inputs.SUBSTACK = { name: 'SUBSTACK', block: firstId, shadow: null };
+                        firstBlock.parent = wrapperId;
+                        firstBlock.topLevel = false;
+                        // 被包住的最后一块积木从此是 wrapper 内部的最后一块：它的 next 必须断开，
+                        // 否则内部会顺着 next 一直连到 wrapper 下面的积木
+                        lastBlock.next = null;
+                        if (successorId) {
+                          const successor = blocks.getBlock(successorId);
+                          if (successor) successor.parent = wrapperId;
+                        }
+                        vm.runtime.emitProjectChanged();
+                        vm.emitWorkspaceUpdate();
+                        vm.emitTargetsUpdate();
+                        opResults.push({
+                          index: opIdx, type: 'wrap_blocks', success: true,
+                          wrapper: parsed.blocks[0].opcode, blocksWrapped: countBlocksInSpan(blocks, firstId, lastId)
+                        });
                         break;
                       }
                       case 'add_comment': {
@@ -5119,9 +7001,24 @@ const DesktopHOC = function (WrappedComponent) {
                   } catch (e3) {
                     opResults.push({ index: opIdx, type: op.type, success: false, error: e3.message || String(e3) });
                   }
+                  // 汇总这一项的结果：成功的改动附上脚本前后对比；失败则停止执行后面的操作
+                  const opResult = opResults[opResults.length - 1];
+                  if (opResult && opResult.success) {
+                    if (anchor) opResult.change = describeScriptChange(anchor, scriptsBefore);
+                    appliedCount++;
+                  } else {
+                    failedCount++;
+                    if (SCRIPT_MUTATING_OPS.indexOf(op.type) >= 0 || op.type === 'add_comment' ||
+                        op.type === 'delete_comment') {
+                      batchStopped = true;
+                    }
+                  }
                 }
 
-                result = { success: true, data: { results: opResults } };
+                result = {
+                  success: failedCount === 0,
+                  data: { results: opResults, applied: appliedCount, failed: failedCount, skipped: skippedCount }
+                };
               } catch (e2) { result = { success: false, error: 'Failed to execute operations: ' + (e2.message || String(e2)) }; }
               break;
             }
@@ -5253,6 +7150,20 @@ const DesktopHOC = function (WrappedComponent) {
                 var extCode = params.extension_code || '';
                 var extName = params.extension_name || 'custom_extension_' + Date.now();
                 if (!extCode || extCode.trim().length < 10) { result = { success: false, error: 'Extension code is too short or empty' }; break; }
+                // 语法预检查：只编译、不执行。代码有语法错误时直接告诉模型错在哪里；
+                // 以前要等到加载时才失败，模型通常只能看到"注册超时"，不知道原因。
+                try {
+                  new Function(extCode);
+                } catch (syntaxErr) {
+                  if (syntaxErr && syntaxErr instanceof SyntaxError) {
+                    result = {
+                      success: false,
+                      error: 'The extension code has a syntax error and was not loaded: ' + (syntaxErr.message || String(syntaxErr))
+                    };
+                    break;
+                  }
+                  // 页面策略不允许动态编译时跳过预检查，交给后面的加载流程处理
+                }
                 var safeExtName = extName.replace(/[^a-zA-Z0-9_]/g, '_');
                 var wrappedCode = '(function(Scratch) {\n' +
                   '  var ExtensionClass = ' + extCode + '\n' +
@@ -5279,6 +7190,15 @@ const DesktopHOC = function (WrappedComponent) {
 
                 var loadedIds = [];
                 var prevExtKeys = new Set(vm.extensionManager._loadedExtensions.keys());
+                // 扩展代码在页面里直接执行，抛出的异常只会出现在 window 的 error 事件上。
+                // 加载期间把它们收集起来，随结果返回给模型；以前这些错误是看不到的。
+                var loadErrors = [];
+                var onLoadError = function(event) {
+                  var message = event && event.message;
+                  if (!message && event && event.error) message = event.error.message || String(event.error);
+                  loadErrors.push(String(message || 'Script error'));
+                };
+                window.addEventListener('error', onLoadError);
                 try {
                   // loadExtensionURL 在注册回调迟迟不来时会一直挂着，加超时避免
                   // 阻塞整条工具调用链（主进程侧 30s 后会判定 Tool call timeout）。
@@ -5293,10 +7213,17 @@ const DesktopHOC = function (WrappedComponent) {
                   } catch (idErr) { void idErr; }
                 } finally {
                   secMgr.getSandboxMode = prevGetSandboxMode;
+                  window.removeEventListener('error', onLoadError);
                 }
                 // 记录本次由 AI 工具新加入的扩展，供 deleteExtension 校验（仅允许删除 AI 自己加入的扩展）
                 var aiAddedExt = (this.aiAddedExtensionIds = this.aiAddedExtensionIds || new Set());
-                loadedIds.forEach(function(id) { if (!prevExtKeys.has(id)) aiAddedExt.add(id); });
+                var newExtensionIds = [];
+                loadedIds.forEach(function(id) {
+                  if (!prevExtKeys.has(id)) {
+                    aiAddedExt.add(id);
+                    newExtensionIds.push(id);
+                  }
+                });
 
                 result = {
                   success: true,
@@ -5304,13 +7231,17 @@ const DesktopHOC = function (WrappedComponent) {
                     extensionName: extName,
                     safeId: safeExtName,
                     loadedExtensions: loadedIds,
+                    // 新积木的写法（与系统提示词里的积木词典同一格式），模型可以接着使用它们
+                    blocks: newExtensionIds.length ? extensionBlockDictionary(vm, newExtensionIds) : '',
                     message: 'Extension "' + extName + '" loaded successfully (unsandboxed)'
                   }
                 };
+                if (loadErrors.length) result.data.warnings = ['The extension threw an error while loading: ' + loadErrors.join(' | ')];
               } catch (e) {
                 result = {
                   success: false,
                   error: 'Failed to develop extension: ' + (e && e.message ? e.message : String(e)) +
+                    (loadErrors.length ? '. Error reported by the extension: ' + loadErrors.join(' | ') : '') +
                     '. Make sure extension_code is a class or object literal (no "const X =" prefix) whose getInfo() returns {id, name, blocks}.'
                 };
               }
@@ -5468,6 +7399,51 @@ const DesktopHOC = function (WrappedComponent) {
                 vm.greenFlag();
                 result = { success: true, data: { message: 'Green flag clicked' } };
               } catch (e) { result = { success: false, error: 'Failed to click green flag: ' + e.message }; }
+              break;
+            }
+            case 'stopProject': {
+              // 停止全部脚本。以前只有点绿旗的工具，工程跑起来之后模型没有办法让它停下来。
+              try {
+                vm.stopAll();
+                result = { success: true, data: { running: false } };
+              } catch (e) { result = { success: false, error: 'Failed to stop the project: ' + (e.message || String(e)) }; }
+              break;
+            }
+            case 'runProject': {
+              // 点绿旗、运行指定的秒数、返回运行状态：模型改完工程后用它核对效果。
+              // 等待上限 20 秒：主进程对一次工具调用最多等 30 秒。
+              try {
+                const rawSeconds = Number(params.seconds);
+                const seconds = isFinite(rawSeconds) ? Math.max(0, Math.min(20, rawSeconds)) : 1;
+                const waitMs = Math.round(seconds * 1000);
+                vm.greenFlag();
+                if (waitMs > 0) {
+                  await new Promise(resolve => setTimeout(resolve, waitMs));
+                }
+                const state = collectRuntimeState(vm);
+                if (params.stop === true) {
+                  vm.stopAll();
+                  state.running = false;
+                  state.stopped = true;
+                }
+                result = { success: true, data: state };
+              } catch (e) { result = { success: false, error: 'Failed to run the project: ' + (e.message || String(e)) }; }
+              break;
+            }
+            case 'getRuntimeState': {
+              result = { success: true, data: collectRuntimeState(vm) };
+              break;
+            }
+            case 'getExtensionBlocks': {
+              // 已加载扩展的积木词典，格式与系统提示词里核心积木的词典相同
+              const dictionary = extensionBlockDictionary(vm);
+              result = {
+                success: true,
+                data: {
+                  dictionary: dictionary,
+                  message: dictionary ? undefined : 'No extension blocks are loaded. Core blocks are listed in the system prompt.'
+                }
+              };
               break;
             }
             case 'getSystemTime': {
@@ -6280,9 +8256,13 @@ const DesktopHOC = function (WrappedComponent) {
         this.props.onLoadedProject(this.props.loadingState, false);
         this.props.onHasInitialProject(false, this.props.loadingState);
         this.props.onRequestNewProject();
-        // 加载失败也要放行：VM 此后承载的是默认/空工程，主进程等待方
-        // 不能被卡住 60 秒（后续读取与旧行为一致，读到当前 VM 状态）
-        notifyProjectLoadComplete();
+        // 加载失败也要放行，主进程等待方不能被卡住 60 秒；但要把失败告诉主进程：
+        // VM 此后承载的是默认/空工程，主进程会拒绝保存和 AI 的修改，直到换成能加载的工程。
+        // 可见的编辑器窗口里有报错弹窗；SOLO 的编辑器是隐藏的，没有这个信号就无人知晓。
+        notifyProjectLoadComplete({
+          failed: true,
+          error: String((error && error.message) || error || 'Unknown error')
+        });
       });
 
       // AI 相关监听（onAIToolCall / onRequestProjectJSON / onRequestSpriteLibrary
@@ -7329,7 +9309,8 @@ const DesktopHOC = function (WrappedComponent) {
             },
           ]}
           onClickDesktopSettings={handleClickDesktopSettings}
-          onClickAI={handleClickAI}
+          // .viewsb3 只读工程不提供 AI 入口（菜单栏按 onClickAI 是否存在决定显隐）
+          onClickAI={this.props.isViewOnly ? null : handleClickAI}
           onClickTodoList={handleClickTodoList}
           onClickProjectAnalysis={handleClickProjectAnalysis}
           onClickMobilePreview={handleClickMobilePreview}

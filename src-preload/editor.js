@@ -31,14 +31,18 @@ contextBridge.exposeInMainWorld('EditorPreload', {
   setIsFullScreen: (isFullScreen) => ipcRenderer.invoke('set-is-full-screen', isFullScreen),
   getSystemStats: () => ipcRenderer.invoke('get-system-stats'),
   getAISystemInfo: () => ipcRenderer.invoke('get-ai-system-info'),
-  detachStage: () => ipcRenderer.invoke('detach-stage'),
+  detachStage: (stageWidth, stageHeight) => ipcRenderer.invoke('detach-stage', stageWidth, stageHeight),
   reattachStage: () => ipcRenderer.invoke('reattach-stage'),
-  sendStageFrame: (dataURL) => ipcRenderer.send('stage-frame', dataURL),
+  // frame: {width, height, pixels: Uint8Array, stageWidth, stageHeight}
+  sendStageFrame: (frame) => ipcRenderer.send('stage-frame', frame),
   onStageDetached: (callback) => {
     stageDetachedCallback = callback;
   },
   onStageReattached: (callback) => {
     stageReattachedCallback = callback;
+  },
+  onStageFrameSize: (callback) => {
+    stageFrameSizeCallback = callback;
   },
   onDetachedStageInput: (callback) => {
     detachedStageInputCallback = callback;
@@ -138,8 +142,9 @@ contextBridge.exposeInMainWorld('EditorPreload', {
   // 初始工程加载流程结束（成功或失败）后的信号：监听器就绪 ≠ 工程就绪，
   // vm.loadProject 是异步的；SOLO 的读工程 / 工具派发 / 导出保存等它，
   // 否则读到的是加载中的空工程（"SOLO 读不到任何工程"）
-  sendProjectLoadComplete: () => {
-    ipcRenderer.send('editor-project-load-complete');
+  // 加载失败时带 {failed: true, error}：主进程据此拒绝保存和 AI 的修改
+  sendProjectLoadComplete: (detail) => {
+    ipcRenderer.send('editor-project-load-complete', detail || {});
   },
   // 扩展编辑器「添加到项目」：主进程转来的扩展代码，由当前项目的 VM 加载
   onAddExtension: (callback) => {
@@ -300,6 +305,7 @@ let exportForPackager = () => Promise.reject(new Error('exportForPackager missin
 let stageDetachedCallback = null;
 let stageReattachedCallback = null;
 let detachedStageInputCallback = null;
+let stageFrameSizeCallback = null;
 
 ipcRenderer.on('stage-detached', () => {
   if (stageDetachedCallback) stageDetachedCallback();
@@ -311,6 +317,10 @@ ipcRenderer.on('stage-reattached', () => {
 
 ipcRenderer.on('detached-stage-input', (event, inputData) => {
   if (detachedStageInputCallback) detachedStageInputCallback(inputData);
+});
+
+ipcRenderer.on('stage-frame-size', (event, size) => {
+  if (stageFrameSizeCallback) stageFrameSizeCallback(size);
 });
 
 ipcRenderer.on('export-project-to-port', (e) => {

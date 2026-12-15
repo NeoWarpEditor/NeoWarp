@@ -26,6 +26,7 @@ patches/*.bak*
 
 # Local artifacts
 .dbg/
+.zwork/
 backups/
 upgrade-backup-*/
 webpack-build.log

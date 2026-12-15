@@ -243,6 +243,18 @@
         border-radius: 50%;
         box-shadow: var(--logo-shadow);
       }
+      /* 默认 Logo 是透明底的 N 图案（没有黑色圆盘）：
+         不画圆形投影；图案在原图里只占中间约 44%，放大后视觉大小接近原先的圆盘。 */
+      .logo-wrap > .logo-default {
+        position: absolute;
+        top: -40%;
+        left: -40%;
+        width: 180%;
+        height: 180%;
+        border-radius: 0;
+        box-shadow: none;
+        pointer-events: none;
+      }
       /* Logo 内容（默认图片 / 自定义图片 / 自定义 HTML）切入动画 */
       @keyframes logo-pop {
         from { opacity: 0; transform: scale(0.92); }
@@ -1168,23 +1180,47 @@
       @media (max-width: 900px) {
         .container {
           flex-direction: column;
-          gap: 36px;
-          padding: 32px 24px;
+          /* safe：内容比窗口高时从顶部开始排、可以向下滚动。
+             普通的 center 会让内容上下对称地溢出，上半截（Logo）被顶出窗口且滚不到。 */
+          justify-content: safe center;
+          gap: 28px;
+          /* 底部留出右下角三个圆按钮占的高度：滚到底时最后一行完整露在按钮上方 */
+          padding: 28px 24px 92px;
+        }
+        /* 品牌区改成横向组合（Logo 在左，名称、版本号在右），
+           比竖排少占约 120px 高度，操作列表能多露出两行 */
+        .brand {
+          position: relative;
+          align-items: flex-start;
+          justify-content: center;
+          gap: 5px;
+          min-height: 80px;
+          padding-left: 94px;
         }
         .logo-wrap {
-          width: 120px;
-          height: 120px;
+          position: absolute;
+          left: 0;
+          top: 50%;
+          width: 80px;
+          height: 80px;
+          margin-top: -40px;
         }
-        .brand {
-          gap: 14px;
+        /* 光晕收紧：横向组合里文字紧挨着 Logo，光晕不宜铺到文字下面 */
+        .logo-wrap::before {
+          inset: -24px -12px;
+          filter: blur(32px);
         }
         .brand-name {
+          max-width: min(60vw, 420px);
           font-size: 22px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
         }
         .panel {
           width: 100%;
           max-width: 520px;
-          gap: 24px;
+          gap: 20px;
         }
         .panel-header {
           align-items: center;
@@ -1193,21 +1229,37 @@
         #greeting {
           font-size: 26px;
         }
-        .menu-button {
-          padding: 13px 16px;
+        /* 底部渐隐：列表滚动经过右下角圆按钮时柔和淡出，而不是被按钮生硬压住。
+           位于列表之上、圆按钮之下；自定义背景时页面底色是图片，改用半透明蒙层渐变 */
+        body::after {
+          content: "";
+          position: fixed;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          height: 96px;
+          z-index: 1;
+          pointer-events: none;
+          background: linear-gradient(to top, var(--bg) 0%, var(--bg) 40%, transparent 100%);
         }
-        .buttons-pair {
-          grid-template-columns: 1fr;
+        body.custom-bg::after {
+          background: linear-gradient(to top, var(--bg-scrim) 0%, transparent 100%);
         }
-        .buttons-pair .btn-arrow {
-          display: block;
+        /* 提示气泡上移到圆按钮上方，避免与按钮重叠 */
+        #toast {
+          bottom: 92px;
         }
-        .btn-icon {
-          width: 38px;
-          height: 38px;
+        /* 新版本胶囊：很窄时允许收窄并省略文字，不被窗口右缘裁掉 */
+        #update-capsule {
+          max-width: calc(100vw - 200px);
         }
-        .btn-title {
-          font-size: 15px;
+        #update-capsule .update-text {
+          min-width: 0;
+        }
+        #update-capsule .update-title,
+        #update-capsule .update-version {
+          overflow: hidden;
+          text-overflow: ellipsis;
         }
       }
 
@@ -1245,6 +1297,72 @@
         }
       }
 
+      /* ===== 很窄的窗口：操作按钮改成单列列表 ===== */
+      @media (max-width: 560px) {
+        .container {
+          padding-left: 20px;
+          padding-right: 20px;
+        }
+        .buttons {
+          gap: 12px;
+        }
+        .buttons-pair {
+          grid-template-columns: 1fr;
+          gap: 12px;
+        }
+        /* 单列时所有行统一尺寸（覆盖并排时的紧凑尺寸），并显示右侧箭头 */
+        .buttons .menu-button {
+          padding: 12px 16px;
+          gap: 14px;
+        }
+        .buttons .btn-hero {
+          padding: 15px 18px;
+        }
+        .buttons .btn-icon {
+          width: 38px;
+          height: 38px;
+          border-radius: 12px;
+        }
+        .buttons .btn-title {
+          font-size: 15px;
+        }
+        .buttons .btn-desc {
+          font-size: 12.5px;
+        }
+        .buttons-pair .btn-arrow {
+          display: block;
+        }
+      }
+
+      /* ===== 窄且矮的窗口：在窄屏排版的基础上再压缩纵向间距 =====
+         写在「矮窗口」之后，窄屏下的 Logo 尺寸、间距、底部留白以这里为准 */
+      @media (max-width: 900px) and (max-height: 700px) {
+        .container {
+          gap: 20px;
+          padding-top: 20px;
+          padding-bottom: 92px;
+        }
+        .brand {
+          min-height: 64px;
+          padding-left: 76px;
+          gap: 4px;
+        }
+        .logo-wrap {
+          width: 64px;
+          height: 64px;
+          margin-top: -32px;
+        }
+        .brand-name {
+          font-size: 20px;
+        }
+        .panel {
+          gap: 14px;
+        }
+        #greeting {
+          font-size: 24px;
+        }
+      }
+
       /* ===== 特殊日子彩蛋 =====
          仅在 10-01 国庆、10-24 程序员节、春节、01-01 元旦生效；
          其余日子脚本不会创建任何节点。
@@ -1276,7 +1394,7 @@
     <main class="container">
       <section class="brand">
         <div class="logo-wrap" id="logo-wrap">
-          <img id="logo" src="logo.png" alt="NeoWarp" draggable="false">
+          <img id="logo" class="logo-default" src="logo.png" alt="NeoWarp" draggable="false">
         </div>
         <div class="brand-name" id="brand-name">NeoWarp</div>
         <div class="brand-version" id="brand-version" hidden></div>
@@ -1973,7 +2091,7 @@
             if (anchor) event.preventDefault();
           });
         } else {
-          logoWrap.innerHTML = '<img src="logo.png" alt="NeoWarp" draggable="false">';
+          logoWrap.innerHTML = '<img class="logo-default" src="logo.png" alt="NeoWarp" draggable="false">';
         }
       };
       applyBranding(info.homeLogo, info.homeLogoText);

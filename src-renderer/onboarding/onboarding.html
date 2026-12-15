@@ -206,11 +206,12 @@
         opacity: 0.85;
       }
       @keyframes halo-spin { to { transform: rotate(360deg); } }
+      /* Logo 是透明底的 N 图案（没有黑色圆盘）：不画圆形投影，并把图案放大到光环内部 */
       .brand .logo {
-        position: relative; z-index: 1;
-        width: 58px; height: 58px; border-radius: 50%;
+        position: absolute; z-index: 1;
+        top: -45%; left: -45%; width: 190%; height: 190%;
         object-fit: cover; flex-shrink: 0;
-        box-shadow: var(--logo-shadow);
+        pointer-events: none;
       }
       .brand-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
       .brand-name {
@@ -778,7 +779,7 @@
                 </div>
                 <div class="field">
                   <label class="field-label" id="lbl-model" for="model">模型</label>
-                  <input class="field-control" id="model" type="text" autocomplete="off" spellcheck="false" placeholder="gpt-6.1-sol">
+                  <input class="field-control" id="model" type="text" autocomplete="off" spellcheck="false" placeholder="gpt-6.3-astra">
                   <div class="field-help" id="help-model"></div>
                 </div>
               </div>
@@ -834,7 +835,7 @@
           keyShow: '显示',
           keyHide: '隐藏',
           model: '模型',
-          modelHelp: '模型 ID，如 gpt-6.1-sol / deepseek-flash / qwen3.8-max',
+          modelHelp: '模型 ID，如 gpt-6.3-astra / deepseek-flash / qwen4-max',
           skip: '跳过',
           back: '返回上一步',
           confirm: '确认',
@@ -869,7 +870,7 @@
           keyShow: 'Show',
           keyHide: 'Hide',
           model: 'Model',
-          modelHelp: 'Model ID, e.g. gpt-6.1-sol / deepseek-flash / qwen3.8-max',
+          modelHelp: 'Model ID, e.g. gpt-6.3-astra / deepseek-flash / qwen4-max',
           skip: 'Skip',
           back: 'Back',
           confirm: 'Confirm',

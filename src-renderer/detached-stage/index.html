@@ -17,21 +17,32 @@
       }
       #stage-canvas {
         display: block;
+        /* 编辑器按画布占用的屏幕像素数出图，正常情况下不会缩放。
+           窗口刚改变大小、新尺寸的帧还没到的那一瞬间，用最近邻缩放过渡，
+           避免被插值变糊。 */
         image-rendering: pixelated;
-        image-rendering: crisp-edges;
       }
     </style>
   </head>
   <body>
-    <canvas id="stage-canvas"></canvas>
+    <!-- width/height 必须与下面脚本里的默认舞台尺寸一致：
+         否则画布会停在浏览器默认的 300x150，而脚本认为不需要调整。 -->
+    <canvas id="stage-canvas" width="480" height="360"></canvas>
     <script>
       (function() {
         var canvas = document.getElementById('stage-canvas');
         var ctx = canvas.getContext('2d');
-        // Default stage size; updated when dimensions arrive from the main process
-        // or inferred from the first frame image.
+        // 舞台的逻辑尺寸，只用来决定宽高比和换算鼠标坐标，不决定画布的像素数
         var STAGE_WIDTH = 480;
         var STAGE_HEIGHT = 360;
+        // 最近一次布局时的窗口尺寸和缩放比例
+        var layout = null;
+        // 已经告知编辑器的舞台显示尺寸（单位：设备像素），没变化时不重复发送
+        var reportedFrameSize = null;
+        // 与当前帧同尺寸的 ImageData，尺寸不变时复用，避免每帧重新分配
+        var frameImage = null;
+        var frameImageWidth = 0;
+        var frameImageHeight = 0;
 
         function setStageDimensions(width, height) {
           width = Math.max(1, Math.round(width));
@@ -39,23 +50,39 @@
           if (STAGE_WIDTH !== width || STAGE_HEIGHT !== height) {
             STAGE_WIDTH = width;
             STAGE_HEIGHT = height;
-            canvas.width = STAGE_WIDTH;
-            canvas.height = STAGE_HEIGHT;
             resizeCanvas();
+          }
+        }
+
+        function reportFrameSize(width, height) {
+          if (reportedFrameSize && reportedFrameSize.width === width && reportedFrameSize.height === height) {
+            return;
+          }
+          reportedFrameSize = {width: width, height: height};
+          if (DetachedStagePreload.sendFrameSize) {
+            DetachedStagePreload.sendFrameSize(reportedFrameSize);
           }
         }
 
         function resizeCanvas() {
           var windowWidth = window.innerWidth;
           var windowHeight = window.innerHeight;
+          var ratio = window.devicePixelRatio || 1;
           var scale = Math.min(windowWidth / STAGE_WIDTH, windowHeight / STAGE_HEIGHT);
-          var displayWidth = Math.round(STAGE_WIDTH * scale);
-          var displayHeight = Math.round(STAGE_HEIGHT * scale);
+          // 尺寸换算成设备像素后取整：画布的像素数与它占用的屏幕像素数完全一致时，
+          // 浏览器不会再对画面缩放，编辑器送来的帧可以原样显示
+          var deviceWidth = Math.max(1, Math.round(STAGE_WIDTH * scale * ratio));
+          var deviceHeight = Math.max(1, Math.round(STAGE_HEIGHT * scale * ratio));
+          var displayWidth = deviceWidth / ratio;
+          var displayHeight = deviceHeight / ratio;
           canvas.style.width = displayWidth + 'px';
           canvas.style.height = displayHeight + 'px';
           canvas.style.position = 'absolute';
-          canvas.style.left = Math.round((windowWidth - displayWidth) / 2) + 'px';
-          canvas.style.top = Math.round((windowHeight - displayHeight) / 2) + 'px';
+          // 居中位置同样对齐到设备像素
+          canvas.style.left = (Math.round((windowWidth - displayWidth) / 2 * ratio) / ratio) + 'px';
+          canvas.style.top = (Math.round((windowHeight - displayHeight) / 2 * ratio) / ratio) + 'px';
+          layout = {width: windowWidth, height: windowHeight, ratio: ratio};
+          reportFrameSize(deviceWidth, deviceHeight);
         }
 
         window.addEventListener('resize', resizeCanvas);
@@ -70,17 +97,40 @@
           });
         }
 
-        DetachedStagePreload.onFrame(function(dataURL) {
-          var img = new Image();
-          img.onload = function() {
-            // Adapt to the frame's native resolution as a fallback so custom
-            // stage sizes never get distorted.
-            if (img.naturalWidth && img.naturalHeight) {
-              setStageDimensions(img.naturalWidth, img.naturalHeight);
-            }
-            ctx.drawImage(img, 0, 0, STAGE_WIDTH, STAGE_HEIGHT);
-          };
-          img.src = dataURL;
+        // frame: {width, height, pixels, stageWidth, stageHeight}
+        // pixels 是编辑器用 WebGL readPixels 读出的 RGBA，第一行对应画面最底部，
+        // 显示前要上下翻转。
+        DetachedStagePreload.onFrame(function(frame) {
+          if (!frame || !frame.pixels || !frame.pixels.subarray) return;
+          var width = Math.floor(frame.width);
+          var height = Math.floor(frame.height);
+          if (!(width > 0 && height > 0) || frame.pixels.length !== width * height * 4) return;
+          // 自定义舞台尺寸时，以帧里带的舞台尺寸为准
+          if (frame.stageWidth > 0 && frame.stageHeight > 0) {
+            setStageDimensions(frame.stageWidth, frame.stageHeight);
+          }
+          // 窗口尺寸或缩放比例变了（例如窗口被拖到另一块屏幕）而 resize 事件没有触发时，
+          // 趁收到帧的机会纠正布局
+          if (!layout || layout.width !== window.innerWidth || layout.height !== window.innerHeight ||
+              layout.ratio !== (window.devicePixelRatio || 1)) {
+            resizeCanvas();
+          }
+          if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
+          }
+          if (!frameImage || frameImageWidth !== width || frameImageHeight !== height) {
+            frameImage = ctx.createImageData(width, height);
+            frameImageWidth = width;
+            frameImageHeight = height;
+          }
+          var rowBytes = width * 4;
+          var source = frame.pixels;
+          var target = frameImage.data;
+          for (var y = 0; y < height; y++) {
+            target.set(source.subarray((height - 1 - y) * rowBytes, (height - y) * rowBytes), y * rowBytes);
+          }
+          ctx.putImageData(frameImage, 0, 0);
         });
 
         DetachedStagePreload.onClose(function() {

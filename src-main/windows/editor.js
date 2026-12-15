@@ -42,6 +42,8 @@ const TYPE_FILE = 'file';
 const TYPE_URL = 'url';
 const TYPE_SCRATCH = 'scratch';
 const TYPE_SAMPLE = 'sample';
+// 分离舞台一帧画面的最大边长（设备像素），防止异常的窗口尺寸让编辑器分配过大的画布
+const MAX_DETACHED_STAGE_FRAME_SIDE = 4096;
 
 // .npnp encrypted file format constants
 const NPNP_MAGIC = Buffer.from('NPNP\x01');
@@ -348,12 +350,22 @@ class EditorWindow extends ProjectRunningWindow {
     // 空工程上。渲染层在初始工程加载流程结束（成功或失败）后发来本信号，
     // 读工程 / 工具派发 / 导出保存都等它。
     this.projectLoadComplete = false;
+    // 初始工程是否加载失败。失败后 VM 里是默认/空工程：保存会把默认工程写回用户的
+    // 源文件，AI 的修改也会落在空工程上，所以主进程在这两个通道上都要检查它。
+    this.projectLoadFailed = false;
+    this.projectLoadError = null;
     this.projectLoadedPromise = new Promise(resolve => {
       this.resolveProjectLoaded = resolve;
     });
-    const markProjectLoadComplete = (event) => {
+    const markProjectLoadComplete = (event, detail) => {
       if (event.sender === this.window.webContents) {
         this.projectLoadComplete = true;
+        if (detail && detail.failed) {
+          this.projectLoadFailed = true;
+          this.projectLoadError = String(detail.error || 'Unknown error');
+          // SOLO 的编辑器窗口是隐藏的，报错弹窗没人看得到；通过事件总线告知它
+          editorWindowEvents.emit('load-failed', this);
+        }
         this.resolveProjectLoaded();
         ipcMain.removeListener('editor-project-load-complete', markProjectLoadComplete);
       }
@@ -1366,6 +1378,24 @@ class EditorWindow extends ProjectRunningWindow {
     this.detachedStageWindow = null;
     try {
       this.window.webContents.send('stage-reattached');
+    } catch (e) {
+      // Window might be closing
+    }
+  }
+
+  /**
+   * 分离窗口里舞台实际占用的屏幕像素数，转告编辑器，编辑器按这个尺寸出图。
+   * @param {{width: number, height: number}} size
+   */
+  handleDetachedStageResize (size) {
+    const width = size && Number(size.width);
+    const height = size && Number(size.height);
+    if (!(width > 0) || !(height > 0)) return;
+    try {
+      this.window.webContents.send('stage-frame-size', {
+        width: Math.min(Math.round(width), MAX_DETACHED_STAGE_FRAME_SIDE),
+        height: Math.min(Math.round(height), MAX_DETACHED_STAGE_FRAME_SIDE)
+      });
     } catch (e) {
       // Window might be closing
     }

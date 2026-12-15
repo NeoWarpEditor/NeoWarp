@@ -40,6 +40,10 @@ class DetachedStageWindow extends AbstractWindow {
       this.editorWindow.handleDetachedStageInput(inputData);
     });
 
+    this.ipc.on('detached-stage-resize', (event, size) => {
+      this.editorWindow.handleDetachedStageResize(size);
+    });
+
     this.loadURL('tw-detached-stage://./index.html');
     this.show();
   }
@@ -99,10 +103,15 @@ class DetachedStageWindow extends AbstractWindow {
     return '#ffffff';
   }
 
-  sendFrame(dataURL) {
+  /**
+   * 转发编辑器渲染出的一帧画面。
+   * @param {object} frame {width, height, pixels: Uint8Array, stageWidth, stageHeight}
+   */
+  sendFrame (frame) {
     if (!this.isReady) return;
+    if (!frame || !frame.pixels || !frame.pixels.buffer) return;
     try {
-      this.window.webContents.send('stage-frame', dataURL);
+      this.window.webContents.send('stage-frame', frame);
     } catch (e) {
       // Window might be closing
     }

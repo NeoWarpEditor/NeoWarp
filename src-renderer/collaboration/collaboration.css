@@ -32,6 +32,7 @@
   --r-sm: 8px;
   --r: 12px;
   --r-lg: 16px;
+  --r-card: 14px;
   --r-full: 999px;
   --ease: cubic-bezier(0.32, 0.72, 0, 1);
   --dur: 0.22s;
@@ -66,6 +67,24 @@
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.4);
   --shadow-3: 0 20px 50px rgba(0, 0, 0, 0.6);
+}
+
+/* 设置页的配色随模式变化：发起为蓝，加入为绿 */
+.mode-host {
+  --mode-glow: rgba(10, 132, 255, 0.14);
+  --invite-bg: linear-gradient(135deg, rgba(10, 132, 255, 0.15), rgba(94, 92, 230, 0.09));
+  --invite-ring: rgba(10, 132, 255, 0.26);
+}
+.mode-join {
+  --mode-glow: rgba(52, 199, 89, 0.14);
+}
+[data-theme="dark"] .mode-host {
+  --mode-glow: rgba(10, 132, 255, 0.2);
+  --invite-bg: linear-gradient(135deg, rgba(10, 132, 255, 0.3), rgba(94, 92, 230, 0.2));
+  --invite-ring: rgba(10, 132, 255, 0.45);
+}
+[data-theme="dark"] .mode-join {
+  --mode-glow: rgba(52, 199, 89, 0.15);
 }
 
 * {
@@ -151,6 +170,12 @@ input {
   display: flex;
   animation: view-in var(--dur) var(--ease) both;
 }
+/* 设置页：顶部铺一层随模式变化的环境色，发起为蓝、加入为绿 */
+.view.setup {
+  background:
+    radial-gradient(120% 44% at 50% 0%, var(--mode-glow) 0%, transparent 100%),
+    var(--bg);
+}
 @keyframes view-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -188,48 +213,63 @@ input {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 22px 2px 18px;
+  padding: 18px 4px 20px;
 }
 .hero-icon {
+  position: relative;
   flex-shrink: 0;
-  width: 52px;
-  height: 52px;
+  width: 50px;
+  height: 50px;
   border-radius: 15px;
   display: grid;
   place-items: center;
   color: #fff;
-  background: linear-gradient(150deg, #0a84ff, #5e5ce6);
-  box-shadow: 0 6px 16px rgba(10, 132, 255, 0.35);
+  background: linear-gradient(145deg, #3f9dff 0%, #0a6cff 58%, #5e5ce6 100%);
+  box-shadow: 0 8px 18px rgba(10, 132, 255, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 .hero-icon svg {
-  width: 27px;
-  height: 27px;
+  width: 26px;
+  height: 26px;
 }
 .hero-icon.join {
-  background: linear-gradient(150deg, #34c759, #0aa8c7);
-  box-shadow: 0 6px 16px rgba(52, 199, 89, 0.32);
+  background: linear-gradient(145deg, #6ee08f 0%, #16b86e 58%, #0aa8c7 100%);
+  box-shadow: 0 8px 18px rgba(52, 199, 89, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+/* 加入页搜索局域网期间，图标向外发出扫描波纹 */
+.mode-join.scanning .hero-icon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px rgba(52, 199, 89, 0.55);
+  animation: scan-ping 1.5s ease-out infinite;
+}
+.hero-text {
+  min-width: 0;
 }
 .hero-text h1 {
   font-size: 21px;
   font-weight: 700;
-  letter-spacing: -0.5px;
+  letter-spacing: 0.2px;
   line-height: 1.2;
 }
 .hero-text p {
-  margin-top: 3px;
+  margin-top: 4px;
   font-size: 13px;
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--text-2);
 }
 /* ===== 分组卡片（iOS 设置风格） ===== */
 .section-title {
-  padding: 0 4px 7px;
+  padding: 0 6px 7px;
   margin-top: 18px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
+  letter-spacing: 0.6px;
   color: var(--text-2);
+}
+.hero + .section-title {
+  margin-top: 0;
 }
 .section-title-row {
   display: flex;
@@ -237,18 +277,32 @@ input {
   justify-content: space-between;
   gap: 10px;
   margin-top: 18px;
-  /* 标题在行内去掉了 7px 底部内边距，用外边距补回与下方卡片的间距 */
+  /* 标题在行内去掉了底部内边距，用外边距补回与下方列表的间距 */
   margin-bottom: 7px;
 }
 .section-title-row .section-title {
   margin-top: 0;
-  padding-bottom: 0;
+  padding: 0 0 0 6px;
   flex: 1;
   min-width: 0;
 }
+/* 分组标题右侧的补充说明 */
+.section-note {
+  min-width: 0;
+  padding-right: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 邀请卡片紧跟在房间设置卡片下面，属于同一分组 */
+.card + .invite-card {
+  margin-top: 10px;
+}
 .card {
   background: var(--surface);
-  border-radius: var(--r);
+  border-radius: var(--r-card);
   box-shadow: var(--shadow-1);
   overflow: hidden;
 }
@@ -256,8 +310,8 @@ input {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 48px;
-  padding: 9px 14px;
+  min-height: 50px;
+  padding: 8px 14px;
   position: relative;
 }
 .row + .row::before {
@@ -286,6 +340,10 @@ input {
   flex: 1;
   min-width: 0;
 }
+/* 无边框输入框获得焦点时没有描边，用行标题变色提示当前正在编辑哪一项 */
+.row:focus-within .row-label {
+  color: var(--accent);
+}
 .row input[type="text"],
 .row input[type="password"],
 .row input[type="number"] {
@@ -301,6 +359,11 @@ input {
 }
 .row input::placeholder {
   color: var(--text-3);
+}
+/* 起说明作用的占位文字用深一档的灰色，保证读得清 */
+#host-password::placeholder,
+#join-password::placeholder {
+  color: var(--text-2);
 }
 .row input[type="number"] {
   -moz-appearance: textfield;
@@ -388,63 +451,152 @@ input {
   display: block;
 }
 
-/* ===== 头像选择 ===== */
-.avatar-row {
+/* ===== 个人信息：头像 + 昵称 ===== */
+.card.identity {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 11px 14px;
+  /* 头像选择面板要从卡片下沿弹出来，不能被卡片裁切 */
+  overflow: visible;
+}
+.avatar-button {
   position: relative;
-}
-.avatar-row::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 14px;
-  right: 0;
-  height: 0.5px;
-  background: var(--separator);
-}
-.avatar-current {
   flex-shrink: 0;
   width: 48px;
   height: 48px;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: 26px;
-  line-height: 1;
-  background: var(--surface-2);
-  box-shadow: inset 0 0 0 0.5px var(--separator);
 }
-.avatar-grid {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  gap: 6px;
-  justify-items: center;
-}
-.avatar-option {
-  width: 32px;
-  height: 32px;
+.avatar-current {
+  width: 100%;
+  height: 100%;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 18px;
+  font-size: 27px;
   line-height: 1;
   background: var(--surface-2);
-  box-shadow: inset 0 0 0 1.5px transparent;
+  box-shadow: inset 0 0 0 0.5px var(--separator);
+  transition: transform var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.avatar-button:hover .avatar-current {
+  background: var(--surface-3);
+  transform: scale(1.06);
+}
+.avatar-button:active .avatar-current {
+  transform: scale(0.96);
+}
+.avatar-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.avatar-badge svg {
+  width: 10px;
+  height: 10px;
+}
+.nickname-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  transition: box-shadow var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.nickname-field:focus-within {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.nickname-label {
+  flex-shrink: 0;
+  padding-right: 8px;
+  border-right: 1px solid var(--separator);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+.nickname-field input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  outline: none;
+  font-size: 15px;
+  padding: 0;
+  -webkit-appearance: none;
+}
+.nickname-field input::placeholder {
+  color: var(--text-2);
+}
+/* 焦点已由整个输入框的高亮环表示，输入框自身不再描边 */
+.nickname-field input:focus-visible {
+  outline: none;
+}
+
+/* 点击头像弹出的选择面板，挂在个人信息卡片上、盖住下方内容 */
+.avatar-popover {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  display: none;
+  grid-template-columns: repeat(8, 1fr);
+  justify-items: center;
+  gap: 8px 6px;
+  padding: 12px 14px 14px;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-2), 0 0 0 0.5px var(--separator);
+  transform-origin: 24px 0;
+}
+.avatar-popover.open {
+  display: grid;
+  animation: pop-in var(--dur) var(--ease) both;
+}
+.avatar-popover-title {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: var(--text-2);
+}
+.avatar-option {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  line-height: 1;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 2px transparent;
   transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
     background var(--dur) var(--ease);
 }
 .avatar-option:hover {
   background: var(--surface-3);
+  transform: scale(1.1);
+}
+.avatar-option:active {
+  transform: scale(0.94);
 }
 .avatar-option[aria-pressed="true"] {
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-  transform: scale(1.08);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 /* ===== 主按钮 ===== */
 .btn-primary {
@@ -522,6 +674,12 @@ input {
 .chip-btn.spinning svg {
   animation: spin 0.9s linear infinite;
 }
+/* 状态卡片里的操作按钮：比标题栏里的小胶囊大一圈 */
+.chip-btn.lg {
+  height: 34px;
+  padding: 0 16px;
+  font-size: 13px;
+}
 
 /* ===== 错误提示 ===== */
 .form-error {
@@ -546,42 +704,44 @@ input {
   margin-top: 1px;
 }
 /* ===== 邀请地址卡片 ===== */
-.address-card {
+.invite-card {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 13px 14px;
-  border-radius: var(--r);
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
+  padding: 13px 13px 13px 14px;
+  border-radius: var(--r-card);
+  background: var(--invite-bg);
+  box-shadow: inset 0 0 0 1px var(--invite-ring);
 }
-.address-icon {
+.invite-icon {
   flex-shrink: 0;
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
-  background: var(--accent-soft);
+  background: var(--surface);
   color: var(--accent);
+  box-shadow: var(--shadow-1);
 }
-.address-icon svg {
-  width: 20px;
-  height: 20px;
+.invite-icon svg {
+  width: 21px;
+  height: 21px;
 }
-.address-main {
+.invite-text {
   flex: 1;
   min-width: 0;
 }
-.address-label {
-  font-size: 11.5px;
+.invite-label {
+  font-size: 12px;
   color: var(--text-2);
 }
-.address-value {
-  margin-top: 1px;
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.3px;
+.invite-value {
+  margin-top: 2px;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: var(--accent);
   font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -591,17 +751,22 @@ input {
 }
 .icon-btn {
   flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--r-sm);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--surface-2);
-  color: var(--text-2);
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-1);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 .icon-btn:hover {
-  background: var(--surface-3);
+  background: var(--surface-2);
+}
+.icon-btn:active {
+  transform: scale(0.92);
 }
 .icon-btn.done {
   background: var(--success-soft);
@@ -627,18 +792,30 @@ input {
   flex-direction: column;
   gap: 8px;
 }
+@keyframes item-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+/* 扫描波纹：搜索房间时从图标向外扩散 */
+@keyframes scan-ping {
+  from { transform: scale(1); opacity: 0.45; }
+  to { transform: scale(2); opacity: 0; }
+}
 .discovery-item {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 11px 13px;
+  padding: 10px 12px;
   text-align: left;
-  border-radius: var(--r);
+  border-radius: var(--r-card);
   background: var(--surface);
   box-shadow: var(--shadow-1), inset 0 0 0 1.5px transparent;
   transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
     background var(--dur) var(--ease);
+  /* 结果逐条滑入。只回填动画开始前的状态，动画结束后悬停位移才能生效 */
+  animation: item-in 0.32s var(--ease) backwards;
+  animation-delay: calc(var(--i, 0) * 45ms);
 }
 .discovery-item:hover {
   transform: translateY(-1px);
@@ -656,12 +833,12 @@ input {
 }
 .discovery-avatar {
   flex-shrink: 0;
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 21px;
+  font-size: 22px;
   line-height: 1;
   background: var(--surface-2);
 }
@@ -685,53 +862,54 @@ input {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 右侧的单选标记：未选中是空心圆，选中后填充为对勾 */
 .discovery-item .check {
   flex-shrink: 0;
-  color: var(--text-3);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  box-shadow: inset 0 0 0 1.5px var(--text-3);
+  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.discovery-item:hover .check {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .discovery-item .check svg {
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
 .discovery-item[aria-pressed="true"] .check {
-  color: var(--accent);
+  background: var(--accent);
+  box-shadow: none;
 }
-.discovery-item .icon-selected {
-  display: none;
-}
-.discovery-item[aria-pressed="true"] .icon-arrow {
-  display: none;
-}
-.discovery-item[aria-pressed="true"] .icon-selected {
-  display: block;
+.discovery-item[aria-pressed="true"] .check svg {
+  opacity: 1;
+  transform: none;
 }
 
 /* 发现状态：搜索中 / 空 / 失败 */
 .discovery-state {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 11px;
-  padding: 14px;
-  border-radius: var(--r);
+  padding: 26px 18px 24px;
+  border-radius: var(--r-card);
   background: var(--surface);
   box-shadow: var(--shadow-1);
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--text-2);
-}
-.discovery-state .spinner {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--surface-3);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
+  text-align: center;
+  animation: item-in 0.32s var(--ease) both;
 }
 .discovery-state .glyph {
-  flex-shrink: 0;
-  width: 30px;
-  height: 30px;
+  position: relative;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 12px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -739,8 +917,87 @@ input {
   color: var(--text-2);
 }
 .discovery-state .glyph svg {
-  width: 16px;
-  height: 16px;
+  position: relative;
+  width: 24px;
+  height: 24px;
+}
+.discovery-state.error .glyph {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.discovery-state.loading .glyph {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+/* 搜索中：图标向外扩散扫描波纹 */
+.discovery-state.loading .glyph::before,
+.discovery-state.loading .glyph::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px currentColor;
+  animation: scan-ping 1.8s ease-out infinite;
+}
+.discovery-state.loading .glyph::after {
+  animation-delay: 0.9s;
+}
+.discovery-state .state-title {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.discovery-state .state-hint {
+  max-width: 340px;
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.discovery-state .state-actions {
+  margin-top: 14px;
+}
+
+/* ===== 加入页：房间地址（IP 与端口合成一格，与主机展示的地址写法一致） ===== */
+.address-pill {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 36px;
+  padding: 0 6px 0 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  transition: box-shadow var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.address-pill:focus-within {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.address-pill input {
+  padding: 0;
+}
+.address-pill #join-ip {
+  flex: 1;
+}
+.address-pill #join-port {
+  flex: 0 0 auto;
+  width: 56px;
+  max-width: none;
+  text-align: center;
+}
+/* 焦点已由整格的高亮环表示，输入框自身不再描边 */
+.address-pill input:focus-visible {
+  outline: none;
+}
+.address-colon {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+/* 滚动到卡片时在底部留出余量，避免卡片下沿被底栏上方的渐变盖住 */
+.setup-body .card,
+.setup-body .invite-card {
+  scroll-margin-bottom: 28px;
 }
 /* ===== 聊天：顶栏 ===== */
 .chat-bar {
@@ -1167,6 +1424,8 @@ input {
   top: 14px;
   z-index: 20;
   transform: translate(-50%, -10px);
+  /* 绝对定位 + left: 50% 时可用宽度只剩右半边，不限定宽度会把提示折成两行 */
+  width: max-content;
   max-width: 82%;
   padding: 8px 15px;
   border-radius: var(--r-full);
@@ -1260,6 +1519,21 @@ input {
   color: var(--accent);
 }
 
+/* ===== 减弱动态效果 ===== */
+@media (prefers-reduced-motion: reduce) {
+  .discovery-item,
+  .discovery-state,
+  .avatar-popover.open {
+    animation: none;
+  }
+  /* 扫描波纹是持续循环的动画，直接隐藏（停在起始帧会留下一圈静态描边） */
+  .discovery-state.loading .glyph::before,
+  .discovery-state.loading .glyph::after,
+  .mode-join.scanning .hero-icon::after {
+    display: none;
+  }
+}
+
 /* ===== 窄窗口适配 ===== */
 @media (max-width: 380px) {
   .setup-body { padding: 0 14px 22px; }
@@ -1271,7 +1545,8 @@ input {
   .msg { max-width: 84%; }
   .members { flex-basis: 178px; width: 178px; margin-right: -178px; }
   .members-catcher { right: 178px; }
-  .avatar-grid { grid-template-columns: repeat(6, 1fr); }
+  .avatar-popover { gap: 8px 4px; padding: 10px 10px 12px; }
+  .avatar-option { width: 30px; height: 30px; font-size: 18px; }
 }
 
 

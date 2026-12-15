@@ -239,6 +239,7 @@
     onFrame: function () {},
     onClose: function () {},
     onDimensions: function () {},
+    sendFrameSize: function () {},
     sendInput: function () {},
     ready: function () {}
   };

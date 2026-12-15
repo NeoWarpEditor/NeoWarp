@@ -5,7 +5,12 @@ const AbstractWindow = require('./abstract');
 const AIAssistantWindow = require('./ai-assistant');
 const SoloStageWindow = require('./solo-stage');
 const settings = require('../settings');
+const {hasViewSb3Magic} = require('../viewsb3-format');
 const {createAtomicWriteStream, writeFileAtomic} = require('../atomic-write-stream');
+const editorWindowEvents = require('../editor-window-events');
+const {translate} = require('../l10n');
+const {applyTextEdit, checkJsSyntax, sliceLines} = require('../neowarp-js-edit');
+const {loadExtensionNotes} = require('../neowarp-extension-notes');
 
 /**
  * SOLO 里 AI 自主新建 sb3 工程时用：scratch-gui 的默认素材（白背景 + 默认小猫），
@@ -106,6 +111,26 @@ const assertSafeWritePath = (filePath) => {
 };
 
 /**
+ * .viewsb3 是只读分享格式，SOLO 的 AI 会直接改工程，不允许挂载为可编辑工程。
+ */
+const VIEW_SB3_NOT_EDITABLE = '.viewsb3 是只读分享格式，SOLO 不支持编辑，请选择 .sb3 / .np1 工程。';
+
+const isViewSb3File = async (filePath) => {
+  if (path.extname(filePath).toLowerCase() === '.viewsb3') {
+    return true;
+  }
+  // 改名成 .sb3 的只读文件也要拦下：编辑器按文件头识别，只读工程不该进 SOLO
+  const handle = await fsPromises.open(filePath, 'r');
+  try {
+    const head = Buffer.alloc(5);
+    const {bytesRead} = await handle.read(head, 0, head.length, 0);
+    return bytesRead === head.length && hasViewSb3Magic(head);
+  } finally {
+    await handle.close();
+  }
+};
+
+/**
  * 读 js 工程时单次返回给模型的上限，避免几十 MB 文本把上下文撑爆
  */
 const JS_READ_LIMIT = 200 * 1024;
@@ -168,11 +193,33 @@ class SoloWindow extends AIAssistantWindow {
      */
     this.jsWriteLog = [];
 
+    /**
+     * 当前 sb3 工程在隐藏编辑器里是否加载失败（失败原因；null 表示没有失败）。
+     * 失败后 VM 里是默认/空工程，保存会把默认工程写回用户的源文件，
+     * 所以此时拒绝保存。编辑器窗口是隐藏的，报错弹窗没人看得到，这个状态要由这里
+     * 告诉 SOLO 页面显示出来。
+     * @type {?string}
+     */
+    this.loadError = null;
+    // 当前工程有没有未保存的修改：页面在 AI 改动工程后、以及保存后通过 IPC 同步过来，
+    // 关闭窗口时主进程据此弹出"修改将丢失"的确认
+    this.unsavedChanges = false;
+    // 本次打开期间为源文件留的备份路径；null 表示还没留过
+    this.backupPath = null;
+
     this.window.setTitle('NeoWarp SOLO');
 
     this.ipc.handle('solo-get-state', () => ({
-      project: this.soloProject
+      project: this.soloProject,
+      loadError: this.loadError,
+      unsaved: this.unsavedChanges
     }));
+
+    // 页面同步"有没有未保存的修改"
+    this.ipc.handle('solo-set-unsaved', (event, unsaved) => {
+      this.unsavedChanges = unsaved === true;
+      return {success: true};
+    });
 
     this.ipc.handle('solo-pick-project', (event, type) => this.pickProject(type));
 
@@ -181,6 +228,9 @@ class SoloWindow extends AIAssistantWindow {
     this.ipc.handle('solo-clear-project', () => this.clearProject());
 
     this.ipc.handle('solo-save-project', () => this.saveSb3Project());
+
+    // JS 模式的提示词要附上"扩展怎么写"的说明：与扩展编辑器共用同一份内容
+    this.ipc.handle('solo-get-extension-api-notes', () => loadExtensionNotes());
 
     // 侧边栏预览区域点击 → 弹出舞台窗口
     this.ipc.handle('solo-open-stage-window', () => this.openStageWindow());
@@ -275,9 +325,48 @@ class SoloWindow extends AIAssistantWindow {
     ipcMain.on('solo-stage-window-control', this.onSoloStageControl);
 
     this.window.on('closed', () => {
+      editorWindowEvents.removeListener('load-failed', this.onEditorLoadFailed);
       this.disposeEditor();
       this.removeStageIPC();
     });
+
+    // 隐藏编辑器加载工程失败：记下原因，并通知 SOLO 页面显示出来。
+    // 以前这种情况下页面毫无提示，之后的保存会把默认工程写回用户的源文件。
+    this.onEditorLoadFailed = (editor) => {
+      if (editor !== this.editorWindow) return;
+      this.loadError = editor.projectLoadError || 'Unknown error';
+      this.notifyProjectState();
+    };
+    editorWindowEvents.on('load-failed', this.onEditorLoadFailed);
+  }
+
+  /**
+   * 把当前的工程状态（选中的工程、加载是否失败、是否有未保存的修改）推送给 SOLO 页面。
+   */
+  notifyProjectState () {
+    try {
+      this.window.webContents.send('solo-project-changed', {
+        project: this.soloProject ? {...this.soloProject} : null,
+        loadError: this.loadError,
+        unsaved: this.unsavedChanges
+      });
+    } catch (e) {
+      // Window might be closing
+    }
+  }
+
+  /**
+   * 关闭窗口时拦截卸载的提示文字：有未保存的修改时提示修改会丢失
+   * （AI 还在生成时由父类给出"AI 仍在生成"的提示）。
+   */
+  getUnloadWarning () {
+    if (!this.unsavedChanges) return null;
+    return {
+      stay: translate('unload.stay'),
+      leave: translate('unload.leave'),
+      message: translate('unload.message'),
+      detail: translate('unload.detail')
+    };
   }
 
   /**
@@ -304,12 +393,29 @@ class SoloWindow extends AIAssistantWindow {
     settings.lastDirectory = path.dirname(filePath);
     await settings.save();
 
+    if (await isViewSb3File(filePath)) {
+      await dialog.showMessageBox(this.window, {
+        type: 'warning',
+        title: 'NeoWarp SOLO',
+        message: VIEW_SB3_NOT_EDITABLE,
+        noLink: true
+      });
+      return null;
+    }
+
     await this.adoptProject(filePath, isJs ? 'js' : 'sb3');
     return this.soloProject;
   }
 
   /**
-   * 让后台编辑器把当前工程打包成 sb3 字节流并写回源文件。
+   * 让后台编辑器把当前工程打包成字节流并写回源文件（.sb3 或 .np1，按源文件的扩展名）。
+   *
+   * 三种情况下不保存，并把原因返回给页面：
+   *   - 工程还在加载中：此时导出的是空工程
+   *   - 工程加载失败：VM 里是默认/空工程，保存会把用户的文件覆盖成它
+   *   - 导出失败或超时
+   *
+   * 第一次覆盖源文件之前，先在同目录留一份原文件的备份（<文件名>.bak，已存在时不覆盖）。
    * @returns {Promise<object>}
    */
   async saveSb3Project () {
@@ -319,9 +425,7 @@ class SoloWindow extends AIAssistantWindow {
     if (!this.editorWindow || this.editorWindow.window.isDestroyed()) {
       return {success: false, error: 'Project is not loaded'};
     }
-    // 工程还在加载时导出会把空工程写回源文件（覆盖用户数据），
-    // 必须等初始加载流程结束；加载失败（信号仍会到达）时导出的是
-    // VM 当前状态，与编辑器手动保存行为一致
+    // 工程还在加载时导出会把空工程写回源文件（覆盖用户数据），必须等初始加载流程结束
     if (this.editorWindow.projectLoadComplete !== true) {
       await Promise.race([
         this.editorWindow.projectLoadedPromise,
@@ -330,7 +434,23 @@ class SoloWindow extends AIAssistantWindow {
       if (!this.editorWindow || this.editorWindow.window.isDestroyed()) {
         return {success: false, error: 'Project is not loaded'};
       }
+      // 等满 90 秒仍未加载完：以前会继续导出，写回的是不完整的工程
+      if (this.editorWindow.projectLoadComplete !== true) {
+        return {success: false, code: 'STILL_LOADING', error: 'The project is still loading, so it was not saved. Try again in a moment.'};
+      }
     }
+    // 加载失败：编辑器窗口是隐藏的，用户看不到报错弹窗；不拦下来的话，
+    // 用户的文件会被 VM 里的默认工程覆盖
+    if (this.editorWindow.projectLoadFailed || this.loadError) {
+      return {
+        success: false, code: 'LOAD_FAILED', loadFailed: true,
+        error: 'The project file could not be loaded (' +
+          (this.editorWindow.projectLoadError || this.loadError) +
+          '), so it was not saved. Open a project file that loads correctly.'
+      };
+    }
+    // .np1 是未压缩工程，必须按 np1 格式导出；以前一律按 sb3 导出
+    const format = path.extname(this.soloProject.path).toLowerCase() === '.np1' ? 'np1' : 'sb3';
 
     const exported = await new Promise((resolve) => {
       const requestId = Date.now().toString() + Math.random().toString(16).slice(2);
@@ -343,7 +463,7 @@ class SoloWindow extends AIAssistantWindow {
         }
       };
       ipcMain.on('solo-export-project-response', handler);
-      this.editorWindow.window.webContents.send('solo-export-project', {requestId});
+      this.editorWindow.window.webContents.send('solo-export-project', {requestId, format});
       // 大工程压缩全部素材可能要很久，给足时间
       timer = setTimeout(() => {
         ipcMain.removeListener('solo-export-project-response', handler);
@@ -352,7 +472,7 @@ class SoloWindow extends AIAssistantWindow {
     });
 
     if (!exported) {
-      return {success: false, error: 'Export timeout'};
+      return {success: false, error: 'Export timeout: the project could not be saved. Nothing was written.'};
     }
     if (exported.error) {
       return {success: false, error: exported.error};
@@ -360,10 +480,44 @@ class SoloWindow extends AIAssistantWindow {
 
     try {
       const target = assertSafeWritePath(this.soloProject.path);
+      const backup = await this.backupOriginalFile(target);
       await this.writeBinaryAtomic(target, Buffer.from(exported.data));
-      return {success: true, bytes: exported.data.byteLength, path: target};
+      this.unsavedChanges = false;
+      this.notifyProjectState();
+      return {
+        success: true, bytes: exported.data.byteLength, path: target, format: format,
+        backup: backup || undefined
+      };
     } catch (error) {
       return {success: false, error: String((error && error.message) || error)};
+    }
+  }
+
+  /**
+   * 覆盖源文件之前留一份备份：与源文件同目录、同名加 .bak（例如 game.sb3.bak）。
+   * 本次打开期间只留一次；备份文件已经存在（上一次打开时留的）就不覆盖，
+   * 这样备份里始终是 AI 第一次改动之前的版本。备份失败不影响保存。
+   * @param {string} target 源文件路径
+   * @returns {Promise<?string>} 备份文件的路径；没有可备份的内容或备份失败时为 null
+   */
+  async backupOriginalFile (target) {
+    try {
+      const backupPath = target + '.bak';
+      if (this.backupPath === backupPath) return backupPath;
+      try {
+        await fsPromises.access(backupPath);
+        // 已经有备份：保留更早的那一份
+        this.backupPath = backupPath;
+        return backupPath;
+      } catch (e) {
+        // 还没有备份，继续
+      }
+      await fsPromises.copyFile(target, backupPath);
+      this.backupPath = backupPath;
+      return backupPath;
+    } catch (error) {
+      // 源文件不存在（AI 新建的工程）或没有写权限：不留备份
+      return null;
     }
   }
 
@@ -400,10 +554,13 @@ class SoloWindow extends AIAssistantWindow {
     }
     if (this.soloProject.type === 'js') {
       if (toolName === 'readJsFile') {
-        return this.jsReadFile();
+        return this.jsReadFile(params);
       }
       if (toolName === 'writeJsFile') {
         return this.jsWriteFileTracked(params && params.content, sessionId);
+      }
+      if (toolName === 'editJsFile') {
+        return this.jsEditFileTracked(params, sessionId);
       }
       // js 工程没有 Scratch VM，撤销走主进程本地维护的写盘日志
       if (toolName === 'getAIChangeStatus') {
@@ -418,7 +575,7 @@ class SoloWindow extends AIAssistantWindow {
         return {success: true, data: {dropped: this.jsWriteLog.length !== before}};
       }
       // js 工程没有 Scratch VM，积木类工具必然失败，给个说得明白的错误
-      return {success: false, error: 'Current project is a JavaScript file. Use read_js_file / write_js_file to work with it.'};
+      return {success: false, error: 'Current project is a JavaScript file. Use read_js_file, edit_js_file and write_js_file to work with it.'};
     }
     return super.handleAIToolCall(toolName, params, meta);
   }
@@ -463,7 +620,7 @@ class SoloWindow extends AIAssistantWindow {
     return {success: true, data: {
       count: entries.length,
       toolCount: entries.length,
-      tools: entries.length ? ['write_js_file'] : [],
+      tools: entries.length ? ['write_js_file', 'edit_js_file'] : [],
       updatedAt: entries.length ? entries[entries.length - 1].at : 0
     }};
   }
@@ -498,7 +655,8 @@ class SoloWindow extends AIAssistantWindow {
         conflicts.push({unit: this.soloProject.name, tool: 'write_js_file'});
         continue;
       }
-      const result = await this.jsWriteFile(entry.before);
+      // 撤销时写回的是原来的内容，不再做语法检查
+      const result = await this.jsWriteFile(entry.before, {skipSyntaxCheck: true});
       if (!result.success) return result;
       working = entry.before;
       reverted++;
@@ -509,7 +667,7 @@ class SoloWindow extends AIAssistantWindow {
       reverted,
       conflicts: conflicts.length,
       conflictDetails: conflicts.slice(0, 20),
-      tools: reverted ? ['write_js_file'] : []
+      tools: reverted ? ['write_js_file', 'edit_js_file'] : []
     }};
   }
 
@@ -579,6 +737,11 @@ class SoloWindow extends AIAssistantWindow {
    * @param {'sb3'|'js'} type
    */
   async adoptProject (filePath, type) {
+    // 拦在 disposeEditor 之前：拒绝挂载时当前工程保持原样
+    if (await isViewSb3File(filePath)) {
+      throw new Error(VIEW_SB3_NOT_EDITABLE);
+    }
+
     // 换工程前清掉旧的隐藏编辑器，避免多个后台 VM 互相抢响应
     this.disposeEditor();
     this.stageRunning = false;
@@ -626,6 +789,10 @@ class SoloWindow extends AIAssistantWindow {
       name: path.basename(filePath),
       path: filePath
     };
+    // 换了工程，上一份文件的改动日志、加载失败状态和备份记录都不再适用
+    this.loadError = null;
+    this.unsavedChanges = false;
+    this.backupPath = null;
     // 换了工程，上一份文件的改动日志不再适用
     this.jsWriteLog = [];
 
@@ -660,7 +827,14 @@ class SoloWindow extends AIAssistantWindow {
         (type === 'js' || this.editorWindow)) {
       return {success: true, project: {...this.soloProject}};
     }
-    await this.persistCurrentProjectBeforeSwitch();
+    // 当前工程保存不下来时不切换：隐藏编辑器一旦被替换，没保存的改动就没了
+    const persisted = await this.persistCurrentProjectBeforeSwitch();
+    if (!persisted.ok) {
+      return {
+        success: false, unsaved: true,
+        error: 'The current project has changes that could not be saved (' + persisted.error + '). Save it, then switch again.'
+      };
+    }
     try {
       await this.adoptProject(filePath, type);
       return {success: true, project: {...this.soloProject}};
@@ -671,57 +845,134 @@ class SoloWindow extends AIAssistantWindow {
 
   /**
    * 会话切换到“没绑工程的对话”：清空工作区。
-   * 同样先尽力落盘 sb3 的 VM 状态，然后关编辑器、停帧流并广播空工程。
+   * 同样先落盘 sb3 的 VM 状态，然后关编辑器、停帧流并广播空工程。
+   * 保存不下来时不清空，并把原因返回给页面。
    */
   async clearProject () {
-    await this.persistCurrentProjectBeforeSwitch();
+    const persisted = await this.persistCurrentProjectBeforeSwitch();
+    if (!persisted.ok) {
+      return {
+        success: false, unsaved: true,
+        error: 'The current project has changes that could not be saved (' + persisted.error + '). Save it, then switch again.'
+      };
+    }
     this.disposeEditor();
     this.stageRunning = false;
     this.stagePaused = false;
     this.stageFrameSize = null;
     this.soloProject = null;
+    this.loadError = null;
+    this.unsavedChanges = false;
+    this.backupPath = null;
     this.jsWriteLog = [];
-    try {
-      this.window.webContents.send('solo-project-changed', {project: null});
-    } catch (e) {
-      // Window might be closing
-    }
+    this.notifyProjectState();
     return {success: true};
   }
 
   /**
    * 换工程前把当前 sb3 的 VM 状态写回源文件（与保存按钮同一套导出逻辑）。
-   * 限时 8s：导出卡死也不能阻塞会话切换；js 工程的内容本来就在磁盘上，无需处理。
+   *
+   * 以前最多等 8 秒、也不看结果：大工程的导出超过 8 秒时，切换会继续进行，
+   * 隐藏编辑器被销毁，没保存的改动随之丢失。现在等保存结束；
+   * 保存失败时把原因交给调用方，由调用方决定是否继续切换。
+   * 工程没加载成功（没有可保存的内容）时不阻塞切换。
+   * @returns {Promise<{ok: boolean, error?: string}>}
    */
   async persistCurrentProjectBeforeSwitch () {
-    if (!this.soloProject || this.soloProject.type !== 'sb3') return;
-    if (!this.editorWindow || this.editorWindow.window.isDestroyed()) return;
-    if (this.editorWindow.projectLoadComplete !== true) return;
-    try {
-      await Promise.race([
-        this.saveSb3Project(),
-        new Promise((resolve) => setTimeout(resolve, 8000))
-      ]);
-    } catch (e) {
-      // 尽力而为：保存失败不阻塞切换
-    }
+    if (!this.soloProject || this.soloProject.type !== 'sb3') return {ok: true};
+    if (!this.editorWindow || this.editorWindow.window.isDestroyed()) return {ok: true};
+    if (this.editorWindow.projectLoadComplete !== true) return {ok: true};
+    if (this.editorWindow.projectLoadFailed || this.loadError) return {ok: true};
+    const saved = await this.saveSb3Project();
+    if (saved.success) return {ok: true};
+    // 没有可保存的内容（保存被拒绝）时不阻塞切换
+    if (saved.code === 'LOAD_FAILED' || saved.code === 'STILL_LOADING') return {ok: true};
+    return {ok: false, error: saved.error || 'Save failed'};
   }
 
-  async jsReadFile () {
+  /**
+   * edit_js_file：把文件中的一段原文替换成新文字，只改这一处、不动其余代码。
+   * 以前只能用 write_js_file 提交整个文件，文件较大时既费 token，也容易改丢内容。
+   * 写入前检查语法；改动同样记入写盘日志，可以用"撤销 AI 的修改"回退。
+   * @param {object} params {oldText, newText, replaceAll}
+   * @param {string} sessionId 会话 id
+   * @returns {Promise<object>} 工具结果
+   */
+  async jsEditFileTracked (params, sessionId) {
+    const p = params || {};
+    const before = await this.jsReadRawContent();
+    if (before === null) {
+      return {success: false, error: 'Cannot read the project file'};
+    }
+    const edited = applyTextEdit(before, p.oldText !== undefined ? p.oldText : p.old_text,
+      p.newText !== undefined ? p.newText : p.new_text, {replaceAll: p.replaceAll === true || p.replace_all === true});
+    if (edited.error) {
+      return {success: false, error: edited.error};
+    }
+    const syntax = checkJsSyntax(edited.content, this.soloProject.name);
+    if (!syntax.ok) {
+      return {
+        success: false,
+        error: 'The edit would leave a syntax error in the file, so it was NOT written: ' +
+          syntax.error + (syntax.line ? ' (line ' + syntax.line + ')' : '') +
+          '. Fix the new_text and try again; the file is unchanged.'
+      };
+    }
+    const result = await this.jsWriteFile(edited.content);
+    if (result.success) {
+      this.jsWriteLog.push({sessionId, at: Date.now(), before, after: edited.content});
+      // 只留最近若干次写入，长对话不至于把源码攒满内存
+      if (this.jsWriteLog.length > 100) this.jsWriteLog.shift();
+      result.data = Object.assign({}, result.data, {
+        replacements: edited.replacements, line: edited.line, lines: edited.content.split(/\r\n|\r|\n/).length
+      });
+    }
+    return result;
+  }
+
+  /**
+   * 读工程文件：默认读全文；给了 start_line / end_line（从 1 开始，含两端）时只读这一段。
+   * 文件超过长度上限时只返回开头部分并标明截断，模型可以按行分段读取其余内容。
+   * @param {object} [params] {startLine, endLine}
+   * @returns {Promise<object>}
+   */
+  async jsReadFile (params) {
     try {
-      let content = await fsPromises.readFile(this.soloProject.path, 'utf8');
+      const full = await fsPromises.readFile(this.soloProject.path, 'utf8');
+      const p = params || {};
+      const startLine = p.startLine !== undefined ? p.startLine : p.start_line;
+      const endLine = p.endLine !== undefined ? p.endLine : p.end_line;
+      const wantsRange = startLine !== undefined || endLine !== undefined;
+      let content = full;
       let truncated = false;
-      if (content.length > JS_READ_LIMIT) {
-        content = content.substring(0, JS_READ_LIMIT);
+      let range = null;
+      if (wantsRange) {
+        range = sliceLines(full, startLine === undefined ? 1 : startLine, endLine);
+        content = range.text;
+        // 单段也有上限，防止一次要来半个文件
+        if (content.length > JS_READ_LIMIT) {
+          content = content.substring(0, JS_READ_LIMIT);
+          truncated = true;
+        }
+      } else if (full.length > JS_READ_LIMIT) {
+        // 以前只标一个 truncated，模型不知道后面还有多少、也没法只读后面的部分
+        content = full.substring(0, JS_READ_LIMIT);
         truncated = true;
       }
+      const totalLines = full.split(/\r\n|\r|\n/).length;
       return {
         success: true,
         data: {
           name: this.soloProject.name,
           path: this.soloProject.path,
           content,
-          truncated
+          truncated,
+          totalLines: totalLines,
+          startLine: wantsRange ? range.startLine : 1,
+          endLine: wantsRange ? range.endLine : totalLines,
+          hint: truncated && wantsRange === false
+            ? 'The file is longer than the limit, so only the beginning was returned. Pass start_line and end_line to read other parts.'
+            : undefined
         }
       };
     } catch (error) {
@@ -729,9 +980,19 @@ class SoloWindow extends AIAssistantWindow {
     }
   }
 
-  async jsWriteFile (content) {
+  async jsWriteFile (content, options) {
     if (typeof content !== 'string' || !content.length) {
       return {success: false, error: 'content must be a non-empty string'};
+    }
+    // 写入前检查语法：有语法错误的代码写进文件后，扩展会加载失败。
+    // 以前要到加载时才会暴露，模型看不到原因。
+    const syntax = (options && options.skipSyntaxCheck) ? {ok: true} : checkJsSyntax(content, this.soloProject.name);
+    if (!syntax.ok) {
+      return {
+        success: false,
+        error: 'The code has a syntax error and was NOT written: ' + syntax.error +
+          (syntax.line ? ' (line ' + syntax.line + ')' : '') + '. Fix it and send the complete file again.'
+      };
     }
     try {
       const target = assertSafeWritePath(this.soloProject.path);

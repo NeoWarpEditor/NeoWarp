@@ -204,8 +204,8 @@ console.log('--- shadow types ---');
 
 console.log('--- validation ---');
 [
-  // validateParsedScript 带 runtime 时，未加载/未知的扩展积木给出中文提示
-  ['unknown opcode', 'event_whenflagclicked\nmotion_teleport 10', /来自未加载或未知的扩展积木/],
+  // 未知 opcode 的报错不再一律提示"去扩展库加载"，而是指出它是未知积木（拼错时给出最接近的积木名）
+  ['unknown opcode', 'event_whenflagclicked\nmotion_teleport 10', /unknown opcode "motion_teleport"/],
   ['nested hat block', 'event_whenflagclicked\ncontrol_repeat 2\n  event_whenflagclicked', /hat blocks can only be/],
   ['too many arguments', 'event_whenflagclicked\nmotion_movesteps 10 20 30', /too many arguments/],
   ['body under a non-C block', 'event_whenflagclicked\nlooks_say "x"\n  motion_movesteps 1', /no body slot/],
@@ -749,8 +749,8 @@ const installFakeExt = function (target) {
   installFakeExt(target);
   const parsed = H.parseScratchDSL('event_whenflagclicked\nmyext_missing 1', target);
   const v = H.validateParsedScript(parsed, target);
-  check('unloaded extension opcode is rejected with the Chinese hint',
-    v.errors.some(e => /未加载或未知的扩展积木/.test(e)), v.errors.join(' | '));
+  check('unloaded extension opcode is rejected as an unknown block',
+    v.errors.some(e => /unknown opcode "myext_missing"/.test(e)), v.errors.join(' | '));
 }
 
 console.log('');

@@ -193,6 +193,7 @@
     stageDetached: null,
     stageReattached: null,
     detachedStageInput: null,
+    stageFrameSize: null,
     requestProjectJSON: [],
     applyProject: [],
     applySprite: [],
@@ -1043,6 +1044,7 @@
     sendStageFrame: () => {},
     onStageDetached: (cb) => { callbacks.stageDetached = cb; },
     onStageReattached: (cb) => { callbacks.stageReattached = cb; },
+    onStageFrameSize: (cb) => { callbacks.stageFrameSize = cb; },
     onDetachedStageInput: (cb) => { callbacks.detachedStageInput = cb; },
 
     /* ---- 背景图 / 品牌 ---- */
@@ -1200,10 +1202,15 @@
     var WINDOW_ID = 'editor-' + Math.random().toString(36).slice(2, 8);
 
     NW.host.register('editor', {
-      getProjectCode: function () {
+      // options.snapshotOnly 为 true 时（AI 助手页面）：只要工程快照 snapshot（带编号的 DSL）和
+      // extensionBlocks，不让编辑器再序列化整份工程 JSON，返回整份结果；
+      // 不带参数时（项目分析页面）照旧只返回工程 JSON 的字符串
+      getProjectCode: function (options) {
+        var snapshotOnly = !!(options && options.snapshotOnly);
         return awaitCallback('requestProjectJSON', function (requestId) {
-          return { requestId: requestId };
+          return { requestId: requestId, needJson: !snapshotOnly };
         }, 90000).then(function (result) {
+          if (snapshotOnly) return result || null;
           return (result && result.projectJSON) || null;
         });
       },

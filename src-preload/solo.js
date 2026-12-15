@@ -67,6 +67,10 @@ contextBridge.exposeInMainWorld('SoloPreload', {
   adoptProject: (payload) => ipcRenderer.invoke('solo-adopt-project', payload),
   clearProject: () => ipcRenderer.invoke('solo-clear-project'),
   saveProject: () => ipcRenderer.invoke('solo-save-project'),
+  // 页面同步"工程有没有未保存的修改"：关闭窗口时主进程据此提示修改会丢失
+  setUnsaved: (unsaved) => ipcRenderer.invoke('solo-set-unsaved', unsaved === true),
+  // "扩展怎么写"的说明，与扩展编辑器共用同一份内容；返回 {zh, en} 或 null
+  getExtensionApiNotes: () => ipcRenderer.invoke('solo-get-extension-api-notes'),
   // 侧边栏舞台预览点击 → 弹出该对话工程的舞台窗口（绿旗/暂停）
   openStageWindow: () => ipcRenderer.invoke('solo-open-stage-window'),
   // AI 自主新建工程（create_project）后主进程推送的新工程状态

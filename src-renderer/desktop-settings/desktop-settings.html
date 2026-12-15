@@ -127,16 +127,13 @@
         width: 34px;
         height: 34px;
         flex-shrink: 0;
+        border: 1px solid var(--card-border);
         border-radius: 10px;
-        background:
-          linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0) 55%),
-          linear-gradient(135deg, #4AA8FF 0%, #0A7AFF 55%, #5E5CE6 100%);
+        background: var(--hover-bg);
+        color: var(--text-secondary);
         display: flex;
         align-items: center;
         justify-content: center;
-        box-shadow:
-          0 3px 8px rgba(10, 122, 255, 0.32),
-          inset 0 0 0 0.5px rgba(255, 255, 255, 0.25);
       }
       .app-icon svg {
         width: 18px;
@@ -160,21 +157,23 @@
       .nav {
         display: flex;
         flex-direction: column;
-        gap: 1px;
-        padding: 0 4px;
+        gap: 2px;
+        padding: 2px 4px;
         overflow-y: auto;
         min-height: 0;
       }
       .nav-item {
+        position: relative;
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 11px;
         width: 100%;
-        padding: 6px 10px;
+        min-height: 38px;
+        padding: 8px 10px;
         border: none;
-        border-radius: 10px;
+        border-radius: 9px;
         background: transparent;
-        color: var(--text);
+        color: var(--text-secondary);
         font: inherit;
         font-size: 13.5px;
         font-weight: 500;
@@ -184,64 +183,49 @@
       }
       .nav-item:hover {
         background: var(--hover-bg);
+        color: var(--text);
       }
       .nav-item:active {
         background: var(--active-bg);
       }
+      .nav-item:focus-visible {
+        outline: 2px solid var(--accent-ring);
+        outline-offset: -2px;
+      }
       .nav-item .nav-icon {
-        width: 26px;
-        height: 26px;
+        width: 20px;
+        height: 20px;
         flex-shrink: 0;
-        border-radius: 8px;
-        background: var(--tint);
         display: flex;
         align-items: center;
         justify-content: center;
-        box-shadow:
-          0 1px 2px rgba(0, 0, 0, 0.14),
-          inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
-        transition: transform 0.14s var(--ease);
+        color: inherit;
       }
       .nav-item .nav-icon svg {
-        width: 14px;
-        height: 14px;
-      }
-      .nav-item:active .nav-icon {
-        transform: scale(0.9);
+        width: 18px;
+        height: 18px;
       }
       .nav-item.selected {
-        background: var(--tint-soft);
-        color: var(--tint-text);
+        background: var(--accent-soft);
+        color: var(--accent);
         font-weight: 600;
+      }
+      .nav-item.selected::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 50%;
+        width: 3px;
+        height: 16px;
+        border-radius: 0 3px 3px 0;
+        background: var(--accent);
+        transform: translateY(-50%);
       }
       .nav-label {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-
-      /* Section tints (light) */
-      .nav-item[data-page="updates"]      { --tint: #34C759; --tint-soft: rgba(52, 199, 89, 0.15);  --tint-text: #248A3D; }
-      .nav-item[data-page="ui"]           { --tint: #5856D6; --tint-soft: rgba(88, 86, 214, 0.13);  --tint-text: #5856D6; }
-      .nav-item[data-page="language"]     { --tint: #5AC8FA; --tint-soft: rgba(90, 200, 250, 0.14); --tint-text: #0A84FF; }
-      .nav-item[data-page="media"]        { --tint: #007AFF; --tint-soft: rgba(0, 122, 255, 0.13);  --tint-text: #007AFF; }
-      .nav-item[data-page="performance"]  { --tint: #FF9500; --tint-soft: rgba(255, 149, 0, 0.16);  --tint-text: #C77800; }
-      .nav-item[data-page="privacy"]      { --tint: #FF3B30; --tint-soft: rgba(255, 59, 48, 0.13);  --tint-text: #E0362B; }
-      .nav-item[data-page="integrations"] { --tint: #AF52DE; --tint-soft: rgba(175, 82, 222, 0.14); --tint-text: #A028C9; }
-      .nav-item[data-page="associations"] { --tint: #00C7BE; --tint-soft: rgba(0, 199, 190, 0.15); --tint-text: #008E8A; }
-      .nav-item[data-page="advanced"]     { --tint: #8E8E93; --tint-soft: rgba(142, 142, 147, 0.18); --tint-text: #636366; }
-      .nav-item[data-page="ai"]           { --tint: #FF2D55; --tint-soft: rgba(255, 45, 85, 0.12);  --tint-text: #D81E4A; }
-      /* Section tints (dark) */
-      [data-theme="dark"] .nav-item[data-page="updates"]      { --tint: #30D158; --tint-text: #30D158; }
-      [data-theme="dark"] .nav-item[data-page="ui"]           { --tint: #7D7AFF; --tint-text: #7D7AFF; }
-      [data-theme="dark"] .nav-item[data-page="language"]     { --tint: #64D2FF; --tint-text: #64D2FF; }
-      [data-theme="dark"] .nav-item[data-page="media"]        { --tint: #0A84FF; --tint-text: #0A84FF; }
-      [data-theme="dark"] .nav-item[data-page="performance"]  { --tint: #FF9F0A; --tint-text: #FF9F0A; }
-      [data-theme="dark"] .nav-item[data-page="privacy"]      { --tint: #FF453A; --tint-text: #FF453A; }
-      [data-theme="dark"] .nav-item[data-page="integrations"] { --tint: #BF5AF2; --tint-text: #BF5AF2; }
-      [data-theme="dark"] .nav-item[data-page="associations"] { --tint: #66D4CF; --tint-text: #66D4CF; }
-      [data-theme="dark"] .nav-item[data-page="advanced"]     { --tint: #98989D; --tint-text: #98989D; }
-      [data-theme="dark"] .nav-item[data-page="ai"]           { --tint: #FF375F; --tint-text: #FF375F; }
 
       .sidebar-footer {
         margin-top: auto;
@@ -349,40 +333,21 @@
         margin-left: 12px;
       }
 
-      /* Row icon (iOS colored squircle) */
       .row-icon {
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
+        width: 20px;
+        height: 20px;
         display: flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
-        margin-right: 12px;
-        box-shadow:
-          0 1px 2px rgba(0, 0, 0, 0.14),
-          inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+        margin-left: 4px;
+        margin-right: 16px;
+        color: var(--text-secondary);
       }
       .row-icon svg {
-        width: 16px;
-        height: 16px;
+        width: 18px;
+        height: 18px;
       }
-      .icon-green { background: #34C759; }
-      .icon-blue { background: #007AFF; }
-      .icon-orange { background: #FF9500; }
-      .icon-red { background: #FF3B30; }
-      .icon-purple { background: #AF52DE; }
-      .icon-indigo { background: #5856D6; }
-      .icon-gray { background: #8E8E93; }
-      .icon-teal { background: #00C7BE; }
-      [data-theme="dark"] .icon-green { background: #30D158; }
-      [data-theme="dark"] .icon-blue { background: #0A84FF; }
-      [data-theme="dark"] .icon-orange { background: #FF9F0A; }
-      [data-theme="dark"] .icon-red { background: #FF453A; }
-      [data-theme="dark"] .icon-purple { background: #BF5AF2; }
-      [data-theme="dark"] .icon-indigo { background: #7D7AFF; }
-      [data-theme="dark"] .icon-gray { background: #98989D; }
-      [data-theme="dark"] .icon-teal { background: #66D4CF; }
 
       /* Segmented control (iOS) */
       .segmented {
@@ -853,6 +818,10 @@
         box-shadow:
           0 1px 2px rgba(0, 0, 0, 0.12),
           0 0 0 0.5px var(--card-border);
+      }
+      /* 默认 Logo 是透明底的 N：缩略图只取图案部分，避免显得过小 */
+      .home-logo-preview.home-logo-preview-default {
+        object-view-box: inset(20%);
       }
       .home-logo-html-preview {
         display: inline-block;
@@ -1672,7 +1641,7 @@
       <aside class="sidebar">
         <div class="sidebar-header">
           <div class="app-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           </div>
           <div class="sidebar-header-text">
             <div class="sidebar-title"></div>
@@ -1683,61 +1652,61 @@
         <nav class="nav">
           <button class="nav-item selected" data-page="updates">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="ui">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a10 10 0 0 0 0 20z" fill="#fff" stroke="none"></path></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a10 10 0 0 0 0 20z" fill="currentColor" stroke="none"></path></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="language">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="media">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="performance">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="privacy">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="integrations">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="associations">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="ai">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="#fff"><path d="M12 2a1 1 0 0 1 .95.68l1.7 4.67 4.67 1.7a1 1 0 0 1 0 1.9l-4.67 1.7-1.7 4.67a1 1 0 0 1-1.9 0l-1.7-4.67-4.67-1.7a1 1 0 0 1 0-1.9l4.67-1.7 1.7-4.67A1 1 0 0 1 12 2zm7 12a.9.9 0 0 1 .86.61l.85 2.34 2.34.85a.9.9 0 0 1 0 1.71l-2.34.85-.85 2.34a.9.9 0 0 1-1.71 0l-.85-2.34-2.34-.85a.9.9 0 0 1 0-1.71l2.34-.85.85-2.34A.9.9 0 0 1 19 14z"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2Z"></path><path d="M5 3v4"></path><path d="M3 5h4"></path><path d="M19 17v4"></path><path d="M17 19h4"></path></svg>
             </span>
             <span class="nav-label"></span>
           </button>
           <button class="nav-item" data-page="advanced">
             <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
             </span>
             <span class="nav-label"></span>
           </button>
@@ -1753,8 +1722,8 @@
           <h1 class="page-title"></h1>
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-green">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label check-update-label"></div>
@@ -1770,8 +1739,8 @@
               </div>
             </div>
             <div class="setting-row" id="updateCheckerRow">
-              <div class="row-icon icon-blue">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label update-checker-label"></div>
@@ -1790,8 +1759,8 @@
           <h1 class="page-title"></h1>
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a10 10 0 0 0 0 20z" fill="#fff" stroke="none"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a10 10 0 0 0 0 20z" fill="currentColor" stroke="none"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label ui-theme-label"></div>
@@ -1806,8 +1775,8 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="5" rx="1.5"></rect><rect x="2" y="15" width="20" height="5" rx="1.5"></rect></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="5" rx="1.5"></rect><rect x="2" y="15" width="20" height="5" rx="1.5"></rect></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label toolbar-height-label"></div>
@@ -1823,8 +1792,8 @@
             <!-- NeoWarp: Windows 窗口样式（仅 Windows 显示）。开启后编辑器
                  右上角系统按钮与顶部工具栏合并为一行，顶栏固定窄档。 -->
             <div class="setting-row" id="compactWindowStyleRow" hidden>
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 9h18"></path><path d="M15.5 6.5h0.01"></path><path d="M18.5 6.5h0.01"></path><path d="M21 6.5h0.01"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 9h18"></path><path d="M15.5 6.5h0.01"></path><path d="M18.5 6.5h0.01"></path><path d="M21 6.5h0.01"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label compact-window-style-label"></div>
@@ -1841,8 +1810,8 @@
                  顶栏实时显示 CPU 与内存占用；开关即时广播，顶栏 flex
                  布局自动重新居中，无需重启编辑器。 -->
             <div class="setting-row">
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label top-bar-device-stats-label"></div>
@@ -1858,8 +1827,8 @@
             <!-- NeoWarp: 编辑器右键菜单毛玻璃效果开关。开启后积木区右键
                  菜单使用半透明背景 + 模糊；即时广播到所有编辑器窗口。 -->
             <div class="setting-row">
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="14" rx="3"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path><path d="M7 8h6"></path><path d="M7 12h10"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="14" rx="3"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path><path d="M7 8h6"></path><path d="M7 12h10"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label context-menu-glass-label"></div>
@@ -1877,8 +1846,8 @@
           <!-- Home branding -->
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label show-recent-projects-label"></div>
@@ -1892,8 +1861,8 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label home-logo-label"></div>
@@ -1915,8 +1884,8 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"></polyline><line x1="9" y1="20" x2="15" y2="20"></line><line x1="12" y1="4" x2="12" y2="20"></line></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"></polyline><line x1="9" y1="20" x2="15" y2="20"></line><line x1="12" y1="4" x2="12" y2="20"></line></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label home-text-label"></div>
@@ -1927,8 +1896,8 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="row-icon icon-indigo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label home-background-label"></div>
@@ -1941,8 +1910,8 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="row-icon icon-gray">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label home-reset-label"></div>
@@ -1960,8 +1929,8 @@
           <h1 class="page-title"></h1>
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-blue">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label language-label"></div>
@@ -1982,8 +1951,8 @@
           <h1 class="page-title"></h1>
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-blue">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label selected-microphone-label"></div>
@@ -1994,8 +1963,8 @@
             </div>
 
             <div class="setting-row">
-              <div class="row-icon icon-blue">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label selected-camera-label"></div>
@@ -2013,8 +1982,8 @@
           <h1 class="page-title"></h1>
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-orange">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label hardware-acceleration-label"></div>
@@ -2028,8 +1997,8 @@
             </div>
 
             <div class="setting-row">
-              <div class="row-icon icon-orange">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label background-throttling-label"></div>
@@ -2043,8 +2012,8 @@
             </div>
 
             <div class="setting-row">
-              <div class="row-icon icon-orange">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label" id="exitFullscreenLabel"></div>
@@ -2066,8 +2035,8 @@
           <h1 class="page-title"></h1>
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-red">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label bypass-cors-label"></div>
@@ -2081,8 +2050,8 @@
             </div>
 
             <div class="setting-row">
-              <div class="row-icon icon-red">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label spellchecker-label"></div>
@@ -2103,8 +2072,8 @@
           <h1 class="page-title"></h1>
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-purple">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label rich-presence-label"></div>
@@ -2125,8 +2094,8 @@
           <h1 class="page-title"></h1>
           <div class="card" id="fileAssociationsCard">
             <div class="setting-row">
-              <div class="row-icon icon-teal">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label assoc-sb3-label"></div>
@@ -2141,8 +2110,8 @@
             </div>
 
             <div class="setting-row">
-              <div class="row-icon icon-teal">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label assoc-np1-label"></div>
@@ -2157,8 +2126,8 @@
             </div>
 
             <div class="setting-row">
-              <div class="row-icon icon-teal">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label assoc-npnp-label"></div>
@@ -2173,8 +2142,8 @@
             </div>
 
             <div class="setting-row">
-              <div class="row-icon icon-teal">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label assoc-viewsb3-label"></div>
@@ -2189,8 +2158,8 @@
             </div>
 
             <div class="setting-row">
-              <div class="row-icon icon-teal">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label assoc-js-label"></div>
@@ -2220,8 +2189,8 @@
           <h1 class="page-title"></h1>
           <div class="card">
             <div class="setting-row">
-              <div class="row-icon icon-gray">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label version-label"></div>
@@ -2231,8 +2200,8 @@
               </div>
             </div>
             <div class="setting-row" id="crashDumpsRow">
-              <div class="row-icon icon-gray">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
               </div>
               <div class="setting-info">
                 <div class="setting-label crash-dumps-label"></div>
@@ -2242,15 +2211,15 @@
               </div>
             </div>
             <button class="row-button open-user-data">
-              <div class="row-icon icon-gray">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
               </div>
               <span class="row-text"></span>
               <svg class="chevron" viewBox="0 0 12 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 2 10 10 2 18"></polyline></svg>
             </button>
             <button class="row-button open-crash-dumps">
-              <div class="row-icon icon-gray">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"></path><path d="M9 9h6v6H9z"></path></svg>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"></path><path d="M9 9h6v6H9z"></path></svg>
               </div>
               <span class="row-text"></span>
               <svg class="chevron" viewBox="0 0 12 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 2 10 10 2 18"></polyline></svg>
@@ -2278,7 +2247,10 @@
       };
       for (const [id, key] of Object.entries(sectionStringKeys)) {
         const label = strings[key];
-        document.querySelector(`.nav-item[data-page="${id}"] .nav-label`).textContent = label;
+        const navItem = document.querySelector(`.nav-item[data-page="${id}"]`);
+        navItem.querySelector('.nav-label').textContent = label;
+        navItem.title = label;
+        navItem.setAttribute('aria-label', label);
         document.querySelector(`.page[data-page="${id}"] .page-title`).textContent = label;
       }
       document.querySelector('.sidebar-title').textContent = strings['desktop-settings.title'];
@@ -2864,6 +2836,7 @@
       const renderLogoPreview = () => {
         if (currentHomeLogo && /^data:image/i.test(currentHomeLogo)) {
           homeLogoPreview.src = currentHomeLogo;
+          homeLogoPreview.classList.remove('home-logo-preview-default');
           homeLogoPreview.alt = '';
           homeLogoPreview.hidden = false;
           homeLogoHtmlPreview.hidden = true;
@@ -2874,6 +2847,7 @@
           homeLogoHtmlPreview.hidden = false;
         } else if (defaultLogoDataUrl) {
           homeLogoPreview.src = defaultLogoDataUrl;
+          homeLogoPreview.classList.add('home-logo-preview-default');
           homeLogoPreview.alt = '';
           homeLogoPreview.hidden = false;
           homeLogoHtmlPreview.hidden = true;
@@ -3428,7 +3402,10 @@
       const aiLang = (locale || 'en').toLowerCase().startsWith('zh') ? 'zh' : 'en';
       const aiS = AI_STRINGS[aiLang];
 
-      document.querySelector('.nav-item[data-page="ai"] .nav-label').textContent = aiS.section;
+      const aiNavItem = document.querySelector('.nav-item[data-page="ai"]');
+      aiNavItem.querySelector('.nav-label').textContent = aiS.section;
+      aiNavItem.title = aiS.section;
+      aiNavItem.setAttribute('aria-label', aiS.section);
       document.querySelector('.page[data-page="ai"] .page-title').textContent = aiS.section;
       document.getElementById('aiSharedNote').textContent = aiS.note;
 
@@ -3516,12 +3493,14 @@
           name: 'OpenAI', logo: '#10a37f', logoText: 'O',
           endpoint: 'https://api.openai.com/v1/chat/completions',
           supportsVision: true,
-          // GPT-6.2（2026-11）：Astra 面向高难度长周期项目与科研，Sol 面向日常
-          // 编码、写作与多步 Agent 工作流，均为 1.05M 上下文 / 128K 输出。
-          // GPT-6.x/5.5/5.4 为 1.05M 上下文 / 128K 输出，5.4-mini/nano 与
-          // 5.3-codex 为 400K / 128K。早期无后缀的 gpt-5.6 已拆分为
-          // sol/terra/luna 变体，按官方 ID 收录。
+          // GPT-6.3 Astra（2026-12-11）接替 GPT-6.2 Astra 成为旗舰：支持音频/视频
+          // 直接入模与 Codex 持久模式（长时自主任务），1.05M 上下文 / 128K 输出。
+          // 本代暂无 Sol 变体，日常编码/写作仍推荐 GPT-6.2 Sol。GPT-6.x/5.5/5.4
+          // 为 1.05M 上下文 / 128K 输出，5.4-mini/nano 为 400K / 128K。早期无后缀
+          // 的 gpt-5.6 已拆分为 sol/terra/luna 变体，按官方 ID 收录。gpt-5.3-codex
+          // 已于 2026-10-01 弃用（2027-04-01 关停，由 gpt-6-sol 接替），不再列出。
           models: [
+            { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', supportsReasoning: true, contextLimit: 1050000, maxOutput: 131072 },
             { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', supportsReasoning: true, contextLimit: 1050000, maxOutput: 131072 },
             { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', supportsReasoning: true, contextLimit: 1050000, maxOutput: 131072 },
             { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', supportsReasoning: true, contextLimit: 1050000, maxOutput: 131072 },
@@ -3534,18 +3513,18 @@
             { id: 'gpt-5.5', name: 'GPT-5.5', supportsReasoning: true, contextLimit: 1050000, maxOutput: 131072 },
             { id: 'gpt-5.4', name: 'GPT-5.4', supportsReasoning: true, contextLimit: 1050000, maxOutput: 131072 },
             { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', supportsReasoning: true, contextLimit: 400000, maxOutput: 131072 },
-            { id: 'gpt-5.4-nano', name: 'GPT-5.4 Nano', supportsReasoning: true, contextLimit: 400000, maxOutput: 131072 },
-            { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', supportsReasoning: true, contextLimit: 400000, maxOutput: 131072 }
+            { id: 'gpt-5.4-nano', name: 'GPT-5.4 Nano', supportsReasoning: true, contextLimit: 400000, maxOutput: 131072 }
           ],
-          defaultModel: 'gpt-6.2-sol'
+          defaultModel: 'gpt-6.3-astra'
         },
         deepseek: {
           name: 'DeepSeek', logo: '#4f46e5', logoText: 'D',
           endpoint: 'https://api.deepseek.com/chat/completions',
           supportsVision: true,
           // 官方在售两个型号：deepseek-v4-pro 与 deepseek-flash（DeepSeek-V4.1-Flash，
-          // 已支持视觉）。旧的 deepseek-v4-flash 已退役，由 deepseek-flash 接管。
-          // 两者均 1M 上下文 / 384K 最大输出。
+          // 已支持视觉，2026-12-14 更新至 V4.1-Flash-1214 检查点）。旧的
+          // deepseek-v4-flash 已退役，由 deepseek-flash 接管。两者均 1M 上下文 /
+          // 384K 最大输出；暂无 V5 / V4.2。
           models: [
             { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', supportsReasoning: true, supportsVision: false, contextLimit: 1000000, maxOutput: 393216 },
             { id: 'deepseek-flash', name: 'DeepSeek Flash', supportsReasoning: true, contextLimit: 1000000, maxOutput: 393216 }
@@ -3556,11 +3535,11 @@
           name: 'Zhipu GLM', logo: '#3859ff', logoText: 'Z',
           endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
           supportsVision: true,
-          // 参数来自智谱开放文档：GLM-5.4（2026-11）采用 Loop Transformer 架构，
-          // 新增视觉理解能力，1M 上下文 / 128K 输出；GLM-5.3 系列同样 1M / 128K，
-          // 多模态的是 GLM-5.3-Flash / FlashX。
-          // GLM-5.4 已向 GLM Coding Plan 全量开放，API 待安全评估完成后开放。
-          // alwaysThinking：思考常开，请求里传 disabled 会直接报错。
+          // 参数来自智谱开放文档：GLM-5.4（2026-11 发布，API 已于 2026-12-02 全量
+          // 上线，兼容 OpenAI / Anthropic 协议）采用 Loop Transformer 架构，新增
+          // 视觉理解能力，1M 上下文 / 128K 输出；GLM-5.3 系列同样 1M / 128K，
+          // 多模态的是 GLM-5.3-Flash / FlashX。GLM-5.5 尚未发布（延期传闻已被
+          // 智谱辟谣）。alwaysThinking：思考常开，请求里传 disabled 会直接报错。
           models: [
             { id: 'glm-5.4', name: 'GLM-5.4', supportsReasoning: true, supportsVision: true, contextLimit: 1000000, maxOutput: 131072 },
             { id: 'glm-5.3', name: 'GLM-5.3', supportsReasoning: true, supportsVision: false, alwaysThinking: true, contextLimit: 1000000, maxOutput: 131072 },
@@ -3581,46 +3560,54 @@
             { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', supportsReasoning: true, supportsVision: true, alwaysThinking: true, contextLimit: 1000000, maxOutput: 1048576 },
             { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed', supportsReasoning: true, supportsVision: true, alwaysThinking: true, contextLimit: 1000000, maxOutput: 1048576 },
             // K3 始终开启思考模式（无法关闭），max_completion_tokens 默认 131072
-            { id: 'kimi-k3', name: 'Kimi K3', supportsReasoning: true, supportsVision: true, alwaysThinking: true, contextLimit: 1000000, maxOutput: 131072 },
-            { id: 'kimi-k2.7-code', name: 'Kimi K2.7 Code', supportsReasoning: true, supportsVision: true, contextLimit: 262144, maxOutput: 16384 },
-            { id: 'kimi-k2.6', name: 'Kimi K2.6', supportsReasoning: false, contextLimit: 262144, maxOutput: 16384 }
+            { id: 'kimi-k3', name: 'Kimi K3', supportsReasoning: true, supportsVision: true, alwaysThinking: true, contextLimit: 1000000, maxOutput: 131072 }
           ],
+          // K2.6 / K2.7 系列已停售（官方标注 2026-12 下旬退役，新注册用户不可用），不再列出。
           defaultModel: 'kimi-k3.1-pro'
         },
         gemini: {
           name: 'Google Gemini', logo: '#4285f4', logoText: 'G',
           endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
           supportsVision: true,
-          // Gemini 4 Argon（2026-10）为旗舰推理模型，1M 统一上下文，同步输出
-          // 上限 64K（long decode 可扩展至 1M）；3.8 Flash 为上一代稳定 Flash。
+          // Gemini 4 Carbon（2026-11-10 GA）为最强推理旗舰；Neon（2026-11-18）为
+          // 付费前沿档；Hydrogen（2026-11-12）为 4 系唯一带免费档的型号。Argon
+          // 转型为高效前沿档仍在售；3.8 Flash 仍可用（官方推荐新项目用 Hydrogen）。
+          // 4 系均 1M 统一上下文 / 同步输出上限 64K。
           models: [
+            { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', supportsReasoning: true, contextLimit: 1048576, maxOutput: 65536 },
+            { id: 'gemini-4-neon', name: 'Gemini 4 Neon', supportsReasoning: true, contextLimit: 1048576, maxOutput: 65536 },
+            { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', supportsReasoning: true, contextLimit: 1048576, maxOutput: 65536 },
             { id: 'gemini-4-argon', name: 'Gemini 4 Argon', supportsReasoning: true, contextLimit: 1048576, maxOutput: 65536 },
             { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', supportsReasoning: true, contextLimit: 1048576, maxOutput: 65536 }
           ],
-          defaultModel: 'gemini-4-argon'
+          defaultModel: 'gemini-4-carbon'
         },
         huaweipangu: {
           name: 'Huawei Pangu', logo: '#cf0a2c', logoText: 'H',
-          endpoint: 'https://api.huaweicloud.com/api/v2/chat/completions',
+          endpoint: 'https://api.modelarts-maas.com/v2/chat/completions',
           supportsVision: false,
+          // openPangu-2.1-Pro（2026-11-15 上线华为云 MaaS）为开源盘古最新旗舰，
+          // 主打 Agent、AI 编码（鸿蒙 ArkTS / 昇腾算子）与推理优化，512K 上下文；
+          // API 模型 ID 为小写 openpangu-2.1-pro。旧 openPangu-2.0-Pro / Flash
+          // 已随 2.1 上线正式下线，不再列出。
           models: [
-            { id: 'pangu-2.0-pro', name: 'Pangu 2.0 Pro', supportsReasoning: true, contextLimit: 524288, maxOutput: 16384 },
-            { id: 'pangu-2.0-flash', name: 'Pangu 2.0 Flash', supportsReasoning: false, contextLimit: 524288, maxOutput: 16384 }
+            { id: 'openpangu-2.1-pro', name: 'Pangu 2.1 Pro', supportsReasoning: true, contextLimit: 524288, maxOutput: 16384 }
           ],
-          defaultModel: 'pangu-2.0-pro'
+          defaultModel: 'openpangu-2.1-pro'
         },
         qwen: {
           name: 'Qwen', logo: '#6366f1', logoText: 'Q',
           endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
           models: [
-            // 百炼推荐列表（1M 上下文）：qwen3.8-max 为最强推理档，
-            // qwen3.7-plus 为官方推荐的成本均衡档；qwen3.7-max 已转为旧版。
-            { id: 'qwen3.8-max', name: 'Qwen3.8 Max', supportsReasoning: true, contextLimit: 1000000, maxOutput: 65536 },
-            { id: 'qwen3.8-flash', name: 'Qwen3.8 Flash', supportsReasoning: true, contextLimit: 1000000, maxOutput: 65536 },
+            // Qwen4-Max（2026-11-16）基于 Qwen4 架构，原生视觉（文本/图片/视频
+            // 输入），1M 上下文 / 128K 输出（思考模式最大 262K）。百炼推荐列表
+            // （2026-12）：qwen4-max 复杂推理与编程、qwen3.7-plus 均衡档、
+            // qwen3.8-flash 快速低成本档；qwen3.8-max 与 qwen3.7-flash 已移出推荐。
+            { id: 'qwen4-max', name: 'Qwen4 Max', supportsReasoning: true, supportsVision: true, contextLimit: 1000000, maxOutput: 131072 },
             { id: 'qwen3.7-plus', name: 'Qwen3.7 Plus', supportsReasoning: true, contextLimit: 1000000, maxOutput: 65536 },
-            { id: 'qwen3.7-flash', name: 'Qwen3.7 Flash', supportsReasoning: true, contextLimit: 1000000, maxOutput: 65536 }
+            { id: 'qwen3.8-flash', name: 'Qwen3.8 Flash', supportsReasoning: true, contextLimit: 1000000, maxOutput: 65536 }
           ],
-          defaultModel: 'qwen3.7-plus'
+          defaultModel: 'qwen4-max'
         },
         // Anthropic 原生协议（/v1/messages）
         anthropic: {
@@ -3644,13 +3631,17 @@
           endpoint: 'http://localhost:11434/api/chat',
           apiFormat: 'ollama',
           supportsVision: false,
+          // 常见本地模型预设（2026-12 热门）：qwen3.8:27b 为当前综合最强的本地
+          // 开源档（262K 原生上下文，视觉/思考/工具），gemma4、gpt-oss、llama4
+          // 为各家新一代，deepseek-r1 仍是最流行的本地推理模型。
           models: [
-            { id: 'llama3.3', name: 'Llama 3.3', supportsReasoning: false, contextLimit: 131072, maxOutput: 8192 },
-            { id: 'qwen3', name: 'Qwen3', supportsReasoning: true, contextLimit: 131072, maxOutput: 8192 },
+            { id: 'qwen3.8', name: 'Qwen3.8', supportsReasoning: true, contextLimit: 262144, maxOutput: 8192 },
             { id: 'deepseek-r1', name: 'DeepSeek R1', supportsReasoning: true, contextLimit: 131072, maxOutput: 8192 },
-            { id: 'gemma3', name: 'Gemma 3', supportsReasoning: false, contextLimit: 131072, maxOutput: 8192 }
+            { id: 'gemma4', name: 'Gemma 4', supportsReasoning: true, contextLimit: 262144, maxOutput: 8192 },
+            { id: 'gpt-oss', name: 'gpt-oss', supportsReasoning: true, contextLimit: 131072, maxOutput: 8192 },
+            { id: 'llama4', name: 'Llama 4', supportsReasoning: false, contextLimit: 131072, maxOutput: 8192 }
           ],
-          defaultModel: 'llama3.3'
+          defaultModel: 'qwen3.8'
         },
         custom: {
           name: 'Custom', nameEn: 'Custom', nameZh: '自定义', logo: '#888', logoText: '?',
@@ -3957,8 +3948,8 @@
         addBtn.type = 'button';
         addBtn.className = 'row-button';
         addBtn.innerHTML =
-          '<div class="row-icon icon-blue">' +
-          '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>' +
+          '<div class="row-icon">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>' +
           '</div><span class="row-text"></span>';
         addBtn.querySelector('.row-text').textContent = aiS.addModel;
         addBtn.addEventListener('click', () => openAiModelDialog(null));

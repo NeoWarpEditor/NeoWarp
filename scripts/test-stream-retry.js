@@ -16,6 +16,9 @@
  *   - HTTP 408/429/5xx are treated as transient and retried
  *   - user abort (Esc) during an attempt or during the retry wait cancels everything
  *   - a successful attempt resets nothing but stops the retry loop (tool_calls / text)
+ *   - a context-overflow rejection is handed to retryAfterContextOverflow (which rebuilds the
+ *     request under a tighter budget, see test-context-compaction.js) and re-sent immediately
+ *     without using up any disconnect retry
  */
 const fs = require('fs');
 const path = require('path');
@@ -87,7 +90,8 @@ var T = {
     thinking: 'Thinking...'
 };
 
-function runHarness(script) {
+// onOverflow：retryAfterContextOverflow 的替身，返回 true 表示「已重建，请立即重发」
+function runHarness(script, onOverflow) {
     var clock = makeClock();
     var calls = [];
     var rec = function(name) { return function() { calls.push({ name: name, args: Array.prototype.slice.call(arguments) }); }; };
@@ -123,9 +127,12 @@ function runHarness(script) {
         'getTodoAppendTarget', 'executeToolCall', 'buildApiMessages', 'sendMessage',
         'PROVIDERS', 'currentConfig', 'doApiCall', 'isGeneratingConvVisible', 'setGeneratingConv',
         'getGeneratingConv', 'pushGeneratingMessage', 'trackSidebarTodoToolCalls', 'notifySidebarTodoTurnEnd',
-        'handleWorkflowTurnEnd',
+        'handleWorkflowTurnEnd', 'retryAfterContextOverflow',
         'generationAbortRequested',
         'turnHasStreamOutput',
+        // tool-loop state introduced with the per-turn round limit and the repeated-failure hint
+        'turnToolRounds', 'turnFailureStreak', 'MAX_TOOL_ROUNDS_PER_TURN', 'READ_ONLY_TOOLS', 'tf',
+        'noteTouchedSprites',
         'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', '__export',
         itsf + retryBlock + exportShim
     );
@@ -154,8 +161,12 @@ function runHarness(script) {
         rec('trackSidebarTodoToolCalls'),
         rec('notifySidebarTodoTurnEnd'),
         rec('handleWorkflowTurnEnd'),
+        onOverflow || function() { return false; },
         false,
         false,
+        0, {}, 40, {},
+        function(k, vars) { var s = T[k] || k; Object.keys(vars || {}).forEach(function(key) { s = s.split('{' + key + '}').join(vars[key]); }); return s; },
+        function() {},
         clock.setTimeout, clock.setInterval, clock.clearTimeout, clock.clearInterval,
         function(e) { exported = e; }
     );
@@ -312,6 +323,21 @@ async function main() {
     check('正常长文不误报', detectLoop(Array.from({ length: 30 }, function (_, i) { return '第 ' + i + ' 段：模型输出的内容各不相同。'; }).join('\n')) === null);
     check('分隔线这类自重复小片段不判定', detectLoop('----\n'.repeat(30)) === null);
     check('全文过短时不做判定', detectLoop('ab'.repeat(10)) === null);
+
+    // ── S12：接口报上下文超限 → 交给外层按更紧的预算重建，然后立即重发 ──
+    console.log('S12: 上下文超限时重建后立即重发');
+    var overflowErr = { name: 'Error', message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens.", status: 400 };
+    var overflowSeen = [];
+    var h12 = runHarness([
+        { result: { type: 'error', error: overflowErr } },
+        { result: { type: 'text', content: '压缩后成功', reasoning: '' } }
+    ], function(err) { overflowSeen.push(err); return true; });
+    check('超限报错交给 retryAfterContextOverflow 判断', overflowSeen.length === 1 && overflowSeen[0] === overflowErr);
+    check('立即重发，不进入 5 秒重试等待', h12.attempts() === 2 && h12.clock.pending() === 0, h12.attempts());
+    check('不占用断连重试的次数', h12.exported.retryAttempt === 0);
+    check('重发成功后正常收尾', h12.chatHistory.length === 1 && h12.chatHistory[0].content === '压缩后成功' && h12.exported.isLoading === false);
+    var h12b = runHarness([{ result: { type: 'error', error: { name: 'Error', message: 'context_length_exceeded', status: 400 } } }]);
+    check('预算已到下限、无法再收紧时按普通报错呈现', h12b.attempts() === 1 && h12b.chatHistory[0].content === 'Error: context_length_exceeded', h12b.chatHistory);
 
     console.log(failures === 0 ? '\n全部通过 ✓' : '\n失败 ' + failures + ' 项 ✗');
     process.exit(failures === 0 ? 0 : 1);
