@@ -12,14 +12,23 @@
     --text-secondary: #6e6e73;
     --text-faint: #98989f;
     --border: #e5e5ea;
+    --border-strong: #d2d2d7;
     --accent: #3b82f6;
     --accent-soft: rgba(59, 130, 246, 0.1);
+    --accent-fill: #2563eb;
+    --accent-fill-hover: #1d4ed8;
     --success: #22c55e;
+    --success-soft: rgba(34, 197, 94, 0.12);
     --warning: #f59e0b;
+    --warning-soft: rgba(245, 158, 11, 0.14);
     --danger: #ef4444;
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-    --shadow-md: 0 6px 22px rgba(0, 0, 0, 0.08);
-    --radius: 14px;
+    --danger-soft: rgba(239, 68, 68, 0.1);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+    --shadow-qr: 0 2px 6px rgba(0, 0, 0, 0.08), 0 10px 24px rgba(0, 0, 0, 0.1);
+    --radius: 16px;
+    --btn-bg: #ffffff;
+    --btn-bg-hover: #f5f5f7;
+    --scrollbar: rgba(60, 60, 67, 0.32);
   }
   [data-theme="dark"] {
     --bg: #1c1c1e;
@@ -28,13 +37,22 @@
     --text-secondary: #a1a1a6;
     --text-faint: #7c7c82;
     --border: #3a3a3c;
+    --border-strong: #48484a;
     --accent: #60a5fa;
     --accent-soft: rgba(96, 165, 250, 0.16);
+    --accent-fill: #2f6fed;
+    --accent-fill-hover: #4b82f2;
     --success: #4ade80;
+    --success-soft: rgba(74, 222, 128, 0.14);
     --warning: #fbbf24;
+    --warning-soft: rgba(251, 191, 36, 0.14);
     --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
-    --shadow-md: 0 6px 22px rgba(0, 0, 0, 0.3);
+    --shadow-qr: 0 2px 6px rgba(0, 0, 0, 0.35), 0 10px 24px rgba(0, 0, 0, 0.4);
+    --btn-bg: #2c2c2e;
+    --btn-bg-hover: #38383a;
+    --scrollbar: rgba(235, 235, 245, 0.3);
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -43,45 +61,73 @@
     background: var(--bg);
     -webkit-font-smoothing: antialiased;
     font-size: 14px;
-    line-height: 1.6;
+    line-height: 1.5;
   }
+  /* 细滚动条：内容偶尔超高时也不破坏版面 */
+  ::-webkit-scrollbar { width: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar);
+    background-clip: padding-box;
+    border: 3px solid transparent;
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-clip: padding-box; background-color: var(--text-faint); }
   main {
-    padding: 20px 20px 22px;
+    padding: 20px 24px 20px;
     max-width: 520px;
     margin: 0 auto;
   }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
 
-  /* ===== 头部 ===== */
-  .hero { text-align: center; margin-bottom: 12px; }
-  .badge {
-    display: inline-flex;
+  /* ===== 头部：图标 + 标题，左对齐，比居中的徽标更省高度 ===== */
+  .header {
+    display: flex;
     align-items: center;
-    gap: 5px;
-    padding: 3px 10px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-size: 11.5px;
-    font-weight: 600;
-    letter-spacing: 0.4px;
-    margin-bottom: 7px;
+    gap: 12px;
+    margin-bottom: 14px;
   }
-  .badge::before {
-    content: '';
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: currentColor;
+  .header-icon {
+    flex: none;
+    width: 42px;
+    height: 42px;
+    border-radius: 13px;
+    background: linear-gradient(135deg, #5aa2fb, #2563eb);
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
+  .header-icon svg {
+    width: 24px;
+    height: 24px;
+    display: block;
+  }
+  /* 接收方向：箭头从手机指向电脑 */
+  .header-icon.receive svg { transform: scaleX(-1); }
+  .header-text { flex: 1 1 auto; min-width: 0; }
   h1 {
-    font-size: 22px;
+    font-size: 18px;
     font-weight: 700;
-    letter-spacing: -0.3px;
-    margin-bottom: 2px;
+    line-height: 1.3;
+    letter-spacing: -0.2px;
   }
   .subtitle {
-    font-size: 13px;
+    font-size: 12.5px;
+    line-height: 1.45;
     color: var(--text-secondary);
+    margin-top: 2px;
   }
 
   /* ===== 通用卡片 ===== */
@@ -89,119 +135,272 @@
     background: var(--card-bg);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 16px 18px;
-    margin-bottom: 10px;
     box-shadow: var(--shadow-sm);
   }
-  .card:last-child { margin-bottom: 0; }
-  h2 {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--accent);
-    margin-bottom: 8px;
-    letter-spacing: 0.2px;
-  }
 
-  /* ===== 二维码主卡片 ===== */
-  .qr-card {
+  /* ===== 主卡片：项目 + 二维码 + 状态 + 操作，一屏内看完 ===== */
+  .main-card {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 12px;
-    padding: 18px 18px 16px;
+    align-items: stretch;
+    gap: 14px;
+    padding: 14px 18px 16px;
+    margin-bottom: 12px;
   }
-  .project-pill {
+  .project-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: var(--accent-soft);
-    font-size: 13px;
+    gap: 10px;
+    padding: 7px 10px 7px 8px;
+    border-radius: 12px;
+    background: var(--bg);
   }
-  .project-pill .label { color: var(--text-secondary); flex: none; }
-  .project-pill .name {
+  .project-row[hidden] { display: none; }
+  .project-icon {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .project-icon svg { width: 16px; height: 16px; display: block; }
+  .project-text { flex: 1 1 auto; min-width: 0; }
+  .project-name {
+    font-size: 13px;
     font-weight: 600;
+    line-height: 1.35;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* 扫码取景框：四角括号，突出「请用手机扫这里」 */
-  .qr-frame {
+  .project-label {
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--text-secondary);
+    margin-top: 1px;
+  }
+
+  /* 二维码区域：白色底 + 足够的白边（静区），手机更容易识别 */
+  .qr-wrap {
     position: relative;
-    padding: 14px;
-    border-radius: 18px;
-    background: var(--bg);
+    align-self: center;
+    margin: 6px 0;
   }
-  .qr-frame .corner {
-    position: absolute;
-    width: 18px;
-    height: 18px;
-    border: 2px solid var(--accent);
-    opacity: 0.75;
-  }
-  .qr-frame .corner.tl { top: 0; left: 0; border-right: none; border-bottom: none; border-top-left-radius: 18px; }
-  .qr-frame .corner.tr { top: 0; right: 0; border-left: none; border-bottom: none; border-top-right-radius: 18px; }
-  .qr-frame .corner.bl { bottom: 0; left: 0; border-right: none; border-top: none; border-bottom-left-radius: 18px; }
-  .qr-frame .corner.br { bottom: 0; right: 0; border-left: none; border-top: none; border-bottom-right-radius: 18px; }
   #qr {
-    width: 216px;
-    height: 216px;
+    width: 220px;
+    height: 220px;
     display: flex;
     align-items: center;
     justify-content: center;
+    background: var(--card-bg);
+    border-radius: 18px;
+    padding: 16px;
+    box-shadow: inset 0 0 0 1px var(--border);
+    transition: filter 0.3s ease, opacity 0.3s ease;
+  }
+  #qr.has-code {
     background: #ffffff;
-    border-radius: 12px;
-    padding: 10px;
-    box-shadow: var(--shadow-md);
+    box-shadow: var(--shadow-qr);
   }
   #qr svg { width: 100%; height: 100%; display: block; }
-  #qr .placeholder {
-    font-size: 13px;
-    color: #6e6e73;
-    text-align: center;
-    padding: 0 16px;
+  /* 还没有二维码时（准备中 / 需先保存 / 出错）收成一块图标区，具体文字放在下方状态条 */
+  #qr:not(.has-code) { height: 112px; }
+  #qr[data-kind]::before {
+    content: '';
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 21px;
+    font-weight: 800;
+    line-height: 1;
+    color: #ffffff;
   }
-  .qr-hint {
-    font-size: 12.5px;
-    color: var(--text-secondary);
-    text-align: center;
+  #qr[data-kind="loading"]::before {
+    border: 3px solid var(--border-strong);
+    border-top-color: var(--accent);
+    animation: spin 0.9s linear infinite;
   }
+  #qr[data-kind="warning"]::before { content: '!'; background: var(--warning); }
+  #qr[data-kind="error"]::before { content: '!'; background: var(--danger); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .corner {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    border: 3px solid var(--accent);
+    opacity: 0.85;
+    pointer-events: none;
+    transition: border-color 0.3s ease;
+  }
+  .corner.tl { top: -10px; left: -10px; border-right: none; border-bottom: none; border-top-left-radius: 7px; }
+  .corner.tr { top: -10px; right: -10px; border-left: none; border-bottom: none; border-top-right-radius: 7px; }
+  .corner.bl { bottom: -10px; left: -10px; border-right: none; border-top: none; border-bottom-left-radius: 7px; }
+  .corner.br { bottom: -10px; right: -10px; border-left: none; border-top: none; border-bottom-right-radius: 7px; }
+  .qr-wrap:not(.has-qr) .corner { display: none; }
+  .qr-wrap.is-done .corner { border-color: var(--success); opacity: 1; }
+  .qr-wrap.is-expired .corner { border-color: var(--border-strong); opacity: 1; }
+  /* 会话进行中角标缓慢呼吸；完成 / 过期后停住 */
+  .qr-wrap.is-live .corner { animation: corner-breathe 2.4s ease-in-out infinite; }
+  @keyframes corner-breathe {
+    0%, 100% { opacity: 0.55; }
+    50% { opacity: 1; }
+  }
+  /* 过期：二维码虚化，中央给一个刷新按钮 */
+  .qr-wrap.is-expired #qr { filter: blur(5px); opacity: 0.35; }
+  .qr-overlay {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .qr-overlay[hidden] { display: none; }
+  .qr-refresh {
+    width: 54px;
+    height: 54px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: var(--accent-fill);
+    color: #ffffff;
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.4);
+  }
+  .qr-refresh:hover { background: var(--accent-fill); filter: brightness(1.08); }
+  .qr-refresh svg { width: 24px; height: 24px; display: block; }
 
   /* ===== 按钮 ===== */
   button {
     flex: 0 0 auto;
+    height: 34px;
+    padding: 0 15px;
     font-family: inherit;
     font-size: 13px;
     font-weight: 600;
-    color: var(--accent);
-    background: transparent;
+    color: var(--text);
+    background: var(--btn-bg);
     border: 1px solid var(--border);
-    border-radius: 9px;
-    padding: 8px 14px;
+    border-radius: 10px;
     cursor: pointer;
-    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, filter 0.15s ease;
   }
   button:hover {
-    background: var(--accent-soft);
-    border-color: var(--accent);
+    background: var(--btn-bg-hover);
+    border-color: var(--border-strong);
   }
   button:active { filter: brightness(0.94); }
   button:disabled { opacity: 0.45; cursor: default; }
+  button[hidden] { display: none; }
   button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
+  /* 主按钮随状态切换：过期 / 需保存时是「刷新」，完成后是「关闭」 */
+  button.primary {
+    background: var(--accent-fill);
+    border-color: transparent;
+    color: #ffffff;
+  }
+  button.primary:hover {
+    background: var(--accent-fill-hover);
+    border-color: transparent;
+  }
   .actions {
     display: flex;
-    gap: 8px;
-    justify-content: center;
     flex-wrap: wrap;
-    width: 100%;
+    justify-content: center;
+    gap: 8px;
   }
 
+  /* ===== 状态条：圆点表示等待，完成后变绿色对勾，出错变红色叹号 ===== */
+  .status {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--bg);
+    transition: background 0.25s ease;
+  }
+  .status-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+  }
+  .status-icon::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-faint);
+  }
+  .status-icon svg { width: 11px; height: 11px; display: none; }
+  .status.active .status-icon::before {
+    background: var(--accent);
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+  .status.success { background: var(--success-soft); }
+  .status.warning { background: var(--warning-soft); }
+  .status.error { background: var(--danger-soft); }
+  .status.success .status-icon,
+  .status.warning .status-icon,
+  .status.error .status-icon { background: currentColor; }
+  .status.success .status-icon::before,
+  .status.warning .status-icon::before,
+  .status.error .status-icon::before { display: none; }
+  .status.success .status-icon { color: var(--success); }
+  .status.warning .status-icon { color: var(--warning); }
+  .status.error .status-icon { color: var(--danger); }
+  .status.success .icon-check { display: block; }
+  .status.warning .icon-alert,
+  .status.error .icon-alert { display: block; }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); }
+    50% { box-shadow: 0 0 0 6px var(--accent-soft); }
+  }
+  .status-main { flex: 1 1 auto; min-width: 0; }
+  .status-title {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+  .status-sub {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+    margin-top: 1px;
+    word-break: break-word;
+  }
+  .status-sub:empty { display: none; }
+  /* 二维码剩余有效时间；不在 aria-live 区域内，避免读屏每秒播报 */
+  .status-timer {
+    flex: none;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .status-timer.urgent { color: var(--warning); }
+  .status-timer[hidden] { display: none; }
+
   /* ===== 传输进度框：圆角矩形，四周边框就是进度条 ===== */
+  /* 断连后保持黄色等待续传，校验中蓝色，完成绿色 */
   .transfer {
     --progress: 0;
     --ring: var(--accent);
@@ -209,7 +408,6 @@
     padding: 3px;
     /* conic-gradient 从 12 点方向顺时针填充，未填充部分用边框色 */
     background: conic-gradient(var(--ring) calc(var(--progress) * 1%), var(--border) 0);
-    margin-bottom: 10px;
     box-shadow: var(--shadow-sm);
     transition: background 0.18s linear;
   }
@@ -241,9 +439,9 @@
     font-size: 15px;
     font-weight: 700;
   }
-  .transfer.is-paused .transfer-icon { background: rgba(245, 158, 11, 0.14); color: var(--warning); }
-  .transfer.is-done .transfer-icon { background: rgba(34, 197, 94, 0.14); color: var(--success); }
-  .transfer.is-error .transfer-icon { background: rgba(239, 68, 68, 0.14); color: var(--danger); }
+  .transfer.is-paused .transfer-icon { background: var(--warning-soft); color: var(--warning); }
+  .transfer.is-done .transfer-icon { background: var(--success-soft); color: var(--success); }
+  .transfer.is-error .transfer-icon { background: var(--danger-soft); color: var(--danger); }
   .transfer-titles { flex: 1 1 auto; min-width: 0; }
   .transfer-name {
     font-size: 13.5px;
@@ -274,54 +472,103 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* ===== 状态卡片 ===== */
-  .status-card {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
+  /* ===== 使用方法：带序号的三步 ===== */
+  .help-card {
+    padding: 13px 16px;
+    margin-bottom: 6px;
   }
-  .status-dot {
-    flex: none;
-    width: 10px;
-    height: 10px;
-    margin-top: 7px;
-    border-radius: 50%;
-    background: var(--text-faint);
+  /* 传输进度框出现后使用方法已完成使命，收起来让进度和状态留在同一屏 */
+  main.is-transferring .help-card,
+  main.is-transferring details.notes { display: none; }
+  .steps {
+    list-style: none;
+    counter-reset: step;
   }
-  .status-card.active .status-dot {
-    background: var(--accent);
-    animation: pulse 1.4s ease-in-out infinite;
-  }
-  .status-card.success .status-dot { background: var(--success); }
-  .status-card.error .status-dot { background: var(--danger); }
-  .status-card.warning .status-dot { background: var(--warning); }
-  @keyframes pulse {
-    0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); }
-    50% { box-shadow: 0 0 0 6px var(--accent-soft); }
-  }
-  .status-main { flex: 1 1 auto; min-width: 0; }
-  .status-title { font-size: 14px; font-weight: 600; }
-  .status-sub {
-    font-size: 12.5px;
+  .steps li {
+    display: grid;
+    grid-template-columns: 22px 1fr;
+    align-items: start;
+    column-gap: 10px;
+    padding: 2px 0;
+    font-size: 13px;
+    line-height: 1.5;
     color: var(--text-secondary);
-    margin-top: 2px;
-    word-break: break-word;
   }
-  #event-log {
-    margin-top: 8px;
-    padding-top: 7px;
-    border-top: 1px dashed var(--border);
+  .steps li::before {
+    content: counter(step);
+    counter-increment: step;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
     font-size: 12px;
+    font-weight: 700;
+    line-height: 22px;
+    text-align: center;
+  }
+
+  /* ===== 说明与活动记录：默认折叠 ===== */
+  details.notes { margin-bottom: 0; }
+  details.notes summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    transition: color 0.15s ease, background 0.15s ease;
+  }
+  details.notes summary::-webkit-details-marker { display: none; }
+  details.notes summary:hover { color: var(--text); background: var(--accent-soft); }
+  details.notes summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .chevron {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    transition: transform 0.2s ease;
+  }
+  details[open] .chevron { transform: rotate(90deg); }
+  .notes-body {
+    margin-top: 6px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+  }
+  .note {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-secondary);
+  }
+  .log-title {
+    margin-top: 10px;
+    padding-top: 9px;
+    border-top: 1px dashed var(--border);
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--text-faint);
-    max-height: 84px;
+  }
+  .log-title[hidden] { display: none; }
+  #event-log {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+    max-height: 132px;
     overflow-y: auto;
   }
-  #event-log div { padding: 1px 0; }
 
-  ol { padding-left: 19px; color: var(--text-secondary); font-size: 13px; }
-  li { margin-bottom: 3px; }
-  li:last-child { margin-bottom: 0; }
-  .note { font-size: 12px; color: var(--text-secondary); }
   @media (prefers-reduced-motion: reduce) {
     * { animation: none !important; transition: none !important; }
   }
@@ -329,23 +576,84 @@
 </head>
 <body>
 <main>
-  <header class="hero">
-    <div class="badge" id="mode-badge">接收</div>
-    <h1 id="title">多设备协同</h1>
-    <p class="subtitle" id="subtitle">正在准备接续服务…</p>
+  <header class="header">
+    <div class="header-icon" id="header-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="10" y="2.5" width="11" height="19" rx="2.75"/>
+        <path d="M14 18.25h3"/>
+        <path d="M2.5 12h6.5"/>
+        <path d="M6.5 9.25 9.25 12 6.5 14.75"/>
+      </svg>
+    </div>
+    <div class="header-text">
+      <h1 id="title">多设备协同</h1>
+      <p class="subtitle" id="subtitle">正在准备接续服务…</p>
+    </div>
   </header>
 
-  <section class="card qr-card">
-    <div class="project-pill" id="project-pill" hidden>
-      <span class="label" id="project-label">当前项目</span>
-      <span class="name" id="project-name"></span>
+  <section class="card main-card">
+    <div class="project-row" id="project-pill" hidden>
+      <span class="project-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z"/>
+          <path d="M13.5 3v5.5H19"/>
+        </svg>
+      </span>
+      <div class="project-text">
+        <div class="project-name" id="project-name"></div>
+        <div class="project-label" id="project-label">当前项目</div>
+      </div>
     </div>
-    <div class="qr-frame" id="qr-frame">
+
+    <div class="qr-wrap" id="qr-wrap">
       <span class="corner tl"></span><span class="corner tr"></span>
       <span class="corner bl"></span><span class="corner br"></span>
-      <div id="qr"><div class="placeholder">正在启动接续服务…</div></div>
+      <div id="qr" data-kind="loading"></div>
+      <div class="qr-overlay" id="qr-overlay" hidden>
+        <button class="qr-refresh" id="qr-refresh" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/>
+            <path d="M19.5 4.5v5h-5"/>
+          </svg>
+        </button>
+      </div>
     </div>
-    <p class="qr-hint" id="qr-hint">请使用 NeoWarp 手机版扫描二维码</p>
+
+    <!-- 传输进度：边框即进度条；断连后保持黄色等待续传，校验中蓝色，完成绿色 -->
+    <section class="transfer" id="transfer" hidden aria-live="polite">
+      <div class="transfer-inner">
+        <div class="transfer-head">
+          <span class="transfer-icon" id="transfer-icon">↑</span>
+          <div class="transfer-titles">
+            <div class="transfer-name" id="transfer-name"></div>
+            <div class="transfer-state" id="transfer-state"></div>
+          </div>
+          <div class="transfer-percent" id="transfer-percent">0%</div>
+        </div>
+        <div class="transfer-meta">
+          <span id="transfer-bytes">0 B / 0 B</span>
+          <span id="transfer-speed"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="status" id="status-card">
+      <span class="status-icon" aria-hidden="true">
+        <svg class="icon-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3.5 8.5l3 3 6-6.5"/>
+        </svg>
+        <svg class="icon-alert" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <path d="M8 4.5v4.6"/>
+          <path d="M8 11.7v.1"/>
+        </svg>
+      </span>
+      <div class="status-main" aria-live="polite">
+        <div class="status-title" id="status-title">正在准备接续服务…</div>
+        <div class="status-sub" id="status-sub"></div>
+      </div>
+      <span class="status-timer" id="status-timer" hidden></span>
+    </section>
+
     <div class="actions">
       <button id="refresh" type="button" disabled>刷新二维码</button>
       <button id="open-folder" type="button" hidden>打开保存文件夹</button>
@@ -353,42 +661,24 @@
     </div>
   </section>
 
-  <!-- 传输进度：边框即进度条；断连后保持黄色等待续传，校验中蓝色，完成绿色 -->
-  <section class="transfer" id="transfer" hidden aria-live="polite">
-    <div class="transfer-inner">
-      <div class="transfer-head">
-        <span class="transfer-icon" id="transfer-icon">↑</span>
-        <div class="transfer-titles">
-          <div class="transfer-name" id="transfer-name"></div>
-          <div class="transfer-state" id="transfer-state"></div>
-        </div>
-        <div class="transfer-percent" id="transfer-percent">0%</div>
-      </div>
-      <div class="transfer-meta">
-        <span id="transfer-bytes">0 B / 0 B</span>
-        <span id="transfer-speed"></span>
-      </div>
-    </div>
+  <section class="card help-card">
+    <h2 class="sr-only" id="usage-title">使用方法</h2>
+    <ol class="steps" id="usage-list"></ol>
   </section>
 
-  <section class="card status-card" id="status-card" aria-live="polite">
-    <span class="status-dot" aria-hidden="true"></span>
-    <div class="status-main">
-      <div class="status-title" id="status-title">等待手机扫码…</div>
-      <div class="status-sub" id="status-sub"></div>
+  <details class="notes">
+    <summary id="notes-title">
+      <svg class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6 3l5 5-5 5"/>
+      </svg>
+      <span id="notes-title-text">说明</span>
+    </summary>
+    <div class="notes-body">
+      <p class="note" id="notes"></p>
+      <div class="log-title" id="log-title" hidden>活动记录</div>
       <div id="event-log"></div>
     </div>
-  </section>
-
-  <section class="card">
-    <h2 id="usage-title">使用方法</h2>
-    <ol id="usage-list"></ol>
-  </section>
-
-  <section class="card">
-    <h2 id="notes-title">说明</h2>
-    <p class="note" id="notes"></p>
-  </section>
+  </details>
 </main>
 
 <script>
@@ -397,14 +687,11 @@
 
   var STRINGS = {
     zh: {
-      badgeReceive: '接收',
-      badgeSend: '发送',
       receiveTitle: '多设备协同',
       receiveSubtitle: '用手机版 NeoWarp 扫码，把手机上的项目接续到这台电脑',
       sendTitle: '发送到手机',
       sendSubtitle: '用手机版 NeoWarp 扫码，把这个项目接到手机上',
-      qrHint: '请使用 NeoWarp 手机版扫描二维码',
-      qrHintSend: '请使用 NeoWarp 手机版扫描二维码，扫码后即可下载',
+      preparing: '正在准备接续服务…',
       waiting: '等待手机扫码…',
       connected: '手机已连接',
       connectedSub: '已建立局域网连接，等待手机端操作',
@@ -441,6 +728,9 @@
       notesTitle: '说明',
       notesReceive: '关闭这个窗口后二维码立即失效。手机可发送 .sb3 项目或 .js 扩展代码，文件会保存到「下载/NeoWarp Handoff」。大文件支持断点续传，中途断连后手机重新连上会从断点继续，并在收尾时校验 SHA-256。',
       notesSend: '接续发送的是磁盘上的项目文件，开二维码前会要求先保存。大文件支持断点续传：手机断连后重新请求会从断点继续，并可依据响应头里的 SHA-256 校验完整性。关闭这个窗口后二维码立即失效。',
+      logTitle: '活动记录',
+      timeLeft: '剩余 {time}',
+      pausedTitle: '连接已中断',
       expired: '二维码已过期，请点击「刷新二维码」重新生成',
       error: '出错了：{message}',
       startFailed: '接续服务启动失败：{message}',
@@ -459,14 +749,11 @@
       stateReady: '等待开始'
     },
     en: {
-      badgeReceive: 'Receive',
-      badgeSend: 'Send',
       receiveTitle: 'Multi-device Handoff',
       receiveSubtitle: 'Scan with NeoWarp Mobile to hand a project off to this computer',
       sendTitle: 'Send to Phone',
       sendSubtitle: 'Scan with NeoWarp Mobile to continue this project on your phone',
-      qrHint: 'Scan the QR code with NeoWarp Mobile',
-      qrHintSend: 'Scan the QR code with NeoWarp Mobile to download',
+      preparing: 'Preparing handoff…',
       waiting: 'Waiting for the phone to scan…',
       connected: 'Phone connected',
       connectedSub: 'Local connection established, waiting for the phone',
@@ -503,6 +790,9 @@
       notesTitle: 'Notes',
       notesReceive: 'The QR code stops working as soon as this window closes. The phone can send an .sb3 project or .js extension code; files are saved to Downloads/NeoWarp Handoff. Large files support resuming: after a disconnect the phone continues from the break point and SHA-256 is verified before the file is accepted.',
       notesSend: 'Handoff sends the project file on disk, so you are asked to save before the QR code appears. Large files support resuming: after a disconnect the phone continues from the break point and can verify integrity with the SHA-256 response header. The QR code stops working as soon as this window closes.',
+      logTitle: 'Activity',
+      timeLeft: '{time} left',
+      pausedTitle: 'Connection lost',
       expired: 'The QR code has expired. Click “Refresh QR Code” to generate a new one.',
       error: 'Something went wrong: {message}',
       startFailed: 'Failed to start handoff: {message}',
@@ -522,15 +812,22 @@
   };
 
   var qrEl = document.getElementById('qr');
-  var qrHint = document.getElementById('qr-hint');
-  var modeBadge = document.getElementById('mode-badge');
+  var qrWrap = document.getElementById('qr-wrap');
+  var qrOverlay = document.getElementById('qr-overlay');
+  var qrRefresh = document.getElementById('qr-refresh');
+  var mainEl = document.querySelector('main');
+  var headerIcon = document.getElementById('header-icon');
+  var titleEl = document.getElementById('title');
+  var subtitleEl = document.getElementById('subtitle');
   var refreshButton = document.getElementById('refresh');
   var folderButton = document.getElementById('open-folder');
   var closeButton = document.getElementById('close');
   var statusCard = document.getElementById('status-card');
   var statusTitle = document.getElementById('status-title');
   var statusSub = document.getElementById('status-sub');
+  var statusTimer = document.getElementById('status-timer');
   var eventLog = document.getElementById('event-log');
+  var logTitle = document.getElementById('log-title');
   var projectPill = document.getElementById('project-pill');
   var projectName = document.getElementById('project-name');
   var projectLabel = document.getElementById('project-label');
@@ -546,6 +843,13 @@
     mode: 'receive',
     strings: STRINGS.zh,
     expired: false,
+    expiresAt: 0,
+    expireTimer: null,
+    // 二维码外观：hasQR = 是否已画出二维码；qrState = live / done / expired
+    hasQR: false,
+    qrState: '',
+    // 正在重启接续服务
+    refreshing: false,
     // 传输进度框状态
     transfer: {
       visible: false,
@@ -575,11 +879,116 @@
     return (value / 1024 / 1024 / 1024).toFixed(2) + ' GB';
   };
 
+  var applyTheme = function (theme) {
+    document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+  };
+
+  /** 设置模式相关的文案：标题、副标题、使用方法、说明 */
+  var applyMode = function (mode, locale) {
+    state.strings = String(locale || '').toLowerCase().indexOf('zh') === 0 ? STRINGS.zh : STRINGS.en;
+    state.mode = mode === 'send' ? 'send' : 'receive';
+    var receive = state.mode === 'receive';
+    document.documentElement.lang = state.strings === STRINGS.zh ? 'zh-CN' : 'en';
+    headerIcon.classList.toggle('receive', receive);
+    titleEl.textContent = receive ? t('receiveTitle') : t('sendTitle');
+    subtitleEl.textContent = receive ? t('receiveSubtitle') : t('sendSubtitle');
+    projectLabel.textContent = t('projectLabel');
+    refreshButton.textContent = t('refresh');
+    closeButton.textContent = t('close');
+    folderButton.textContent = t('folder');
+    qrRefresh.setAttribute('aria-label', t('refresh'));
+    renderUsage();
+  };
+
+  var renderUsage = function () {
+    var usageTitle = document.getElementById('usage-title');
+    var usageList = document.getElementById('usage-list');
+    var notes = document.getElementById('notes');
+    var receive = state.mode === 'receive';
+    usageTitle.textContent = receive ? t('usageReceiveTitle') : t('usageSendTitle');
+    document.getElementById('notes-title-text').textContent = t('notesTitle');
+    logTitle.textContent = t('logTitle');
+    notes.textContent = receive ? t('notesReceive') : t('notesSend');
+    usageList.textContent = '';
+    var items = receive ? t('usageReceive') : t('usageSend');
+    items.forEach(function (text) {
+      var li = document.createElement('li');
+      li.textContent = text;
+      usageList.appendChild(li);
+    });
+  };
+
   var setStatus = function (kind, title, sub) {
-    statusCard.className = 'card status-card' + (kind ? ' ' + kind : '');
+    statusCard.className = 'status' + (kind ? ' ' + kind : '');
     statusTitle.textContent = title || '';
     statusSub.textContent = sub || '';
   };
+
+  /* ---------- 二维码外观 ---------- */
+
+  var setQRState = function (qrState) {
+    state.qrState = qrState || '';
+    qrWrap.className = 'qr-wrap' +
+      (state.hasQR ? ' has-qr' : '') +
+      (state.qrState ? ' is-' + state.qrState : '');
+    qrOverlay.hidden = state.qrState !== 'expired';
+  };
+
+  /** 主按钮：过期 / 需保存时是「刷新」，完成后是「关闭」，其余时候不强调 */
+  var setPrimary = function (button) {
+    refreshButton.classList.toggle('primary', button === refreshButton);
+    closeButton.classList.toggle('primary', button === closeButton);
+  };
+
+  /** 二维码区域暂时没有内容：只显示一个图标（loading / warning / error） */
+  var showQRPlaceholder = function (kind) {
+    qrEl.innerHTML = '';
+    qrEl.classList.remove('has-code');
+    qrEl.dataset.kind = kind || 'plain';
+    state.hasQR = false;
+    setQRState('');
+  };
+
+  var noAddressText = function () {
+    return state.strings === STRINGS.zh ? '没有可用的局域网地址' : 'No LAN address available';
+  };
+
+  /* ---------- 状态条右侧的剩余有效时间 ---------- */
+
+  var renderCountdown = function () {
+    var remaining = state.expiresAt ? state.expiresAt - Date.now() : 0;
+    if (remaining <= 0 || state.expired) {
+      statusTimer.hidden = true;
+      return;
+    }
+    var total = Math.ceil(remaining / 1000);
+    var minutes = Math.floor(total / 60);
+    var seconds = total % 60;
+    statusTimer.hidden = false;
+    statusTimer.classList.toggle('urgent', total <= 60);
+    statusTimer.textContent = t('timeLeft').replace('{time}', minutes + ':' + (seconds < 10 ? '0' : '') + seconds);
+  };
+
+  var expireSession = function () {
+    state.expired = true;
+    setQRState('expired');
+    setStatus('error', t('expired'), '');
+    setPrimary(refreshButton);
+    renderCountdown();
+    appendLog(t('expired'));
+  };
+
+  /** 拿不到可用会话（需先保存 / 启动失败 / 二维码生成失败）：说明原因，「刷新」成为主按钮 */
+  var failSession = function (kind, title, sub) {
+    clearTimeout(state.expireTimer);
+    state.expiresAt = 0;
+    renderCountdown();
+    showQRPlaceholder(kind === 'warning' ? 'warning' : 'error');
+    setStatus(kind, title, sub);
+    setPrimary(refreshButton);
+  };
+
+  /* ---------- 活动记录 ---------- */
 
   var appendLog = function (text) {
     if (!text) return;
@@ -592,30 +1001,22 @@
     while (eventLog.childNodes.length > 8) {
       eventLog.removeChild(eventLog.firstChild);
     }
+    logTitle.hidden = false;
     eventLog.scrollTop = eventLog.scrollHeight;
   };
 
-  var setPlaceholder = function (text) {
-    qrEl.innerHTML = '';
-    var div = document.createElement('div');
-    div.className = 'placeholder';
-    div.textContent = text;
-    qrEl.appendChild(div);
-  };
-
-  var applyTheme = function (theme) {
-    document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+  var clearLog = function () {
+    eventLog.textContent = '';
+    logTitle.hidden = true;
   };
 
   /* ---------- 传输进度框 ---------- */
 
   var renderTransfer = function () {
     var tr = state.transfer;
-    if (!tr.visible) {
-      transferEl.hidden = true;
-      return;
-    }
-    transferEl.hidden = false;
+    transferEl.hidden = !tr.visible;
+    mainEl.classList.toggle('is-transferring', tr.visible);
+    if (!tr.visible) return;
     var percent = tr.total > 0 ? Math.min(100, Math.floor(tr.current * 100 / tr.total)) : 0;
     transferEl.style.setProperty('--progress', String(percent));
     transferPercent.textContent = percent + '%';
@@ -669,28 +1070,43 @@
 
   var renderQRCode = function (url) {
     return HandoffPreload.getQRCode(url).then(function (svg) {
+      if (!svg) throw new Error('empty QR code');
       qrEl.innerHTML = svg;
+      delete qrEl.dataset.kind;
+      qrEl.classList.add('has-code');
+      state.hasQR = true;
+      setQRState(state.qrState);
     }).catch(function () {
-      setPlaceholder(t('qrFailed'));
+      failSession('error', t('qrFailed'), '');
     });
   };
 
-  refreshButton.addEventListener('click', function () {
+  var requestRefresh = function () {
+    // 页脚按钮和二维码上的刷新按钮走同一流程，重启期间忽略重复点击
+    if (state.refreshing) return;
+    state.refreshing = true;
     refreshButton.disabled = true;
     HandoffPreload.restart().then(function (result) {
       if (result && result.success) {
-        state.expired = false;
         initSession(result);
         appendLog(state.strings === STRINGS.zh ? '已生成新的二维码' : 'New QR code generated');
-      } else if (result && result.needSave) {
-        setStatus('warning', t('needSave'), t('needSaveSub'));
-      } else {
-        setStatus('error', t('error').replace('{message}', (result && result.error) || ''));
+        return;
       }
+      // 旧会话已随刷新停止，旧二维码不再可用
+      if (result && result.needSave) {
+        failSession('warning', t('needSave'), t('needSaveSub'));
+      } else {
+        failSession('error', t('startFailed').replace('{message}', (result && result.error) || ''), '');
+      }
+    }).catch(function (error) {
+      failSession('error', String(error && error.message ? error.message : error), '');
     }).finally(function () {
+      state.refreshing = false;
       refreshButton.disabled = false;
     });
-  });
+  };
+  refreshButton.addEventListener('click', requestRefresh);
+  qrRefresh.addEventListener('click', requestRefresh);
 
   folderButton.addEventListener('click', function () {
     HandoffPreload.openSaveFolder();
@@ -700,43 +1116,24 @@
     HandoffPreload.closeWindow();
   });
 
-  function renderUsage () {
-    var usageTitle = document.getElementById('usage-title');
-    var usageList = document.getElementById('usage-list');
-    var notes = document.getElementById('notes');
-    var receive = state.mode === 'receive';
-    usageTitle.textContent = receive ? t('usageReceiveTitle') : t('usageSendTitle');
-    document.getElementById('notes-title').textContent = t('notesTitle');
-    notes.textContent = receive ? t('notesReceive') : t('notesSend');
-    usageList.textContent = '';
-    var items = receive ? t('usageReceive') : t('usageSend');
-    items.forEach(function (text) {
-      var li = document.createElement('li');
-      li.textContent = text;
-      usageList.appendChild(li);
-    });
-  }
-
   function initSession (result) {
-    state.mode = result.mode === 'send' ? 'send' : 'receive';
-    var receive = state.mode === 'receive';
-    modeBadge.textContent = receive ? t('badgeReceive') : t('badgeSend');
-    document.getElementById('title').textContent = receive ? t('receiveTitle') : t('sendTitle');
-    document.getElementById('subtitle').textContent = receive ? t('receiveSubtitle') : t('sendSubtitle');
-    projectLabel.textContent = t('projectLabel');
-    qrHint.textContent = receive ? t('qrHint') : t('qrHintSend');
-    renderUsage();
+    applyMode(result.mode, result.locale);
     hideTransfer();
 
     // 只取首选地址（过滤过虚拟网卡的真实局域网 IP）生成二维码；
     // 页面不再展示/提供 URL 复制，接续只通过扫码建立
     var primaryURL = (result.urls || [])[0] || '';
     refreshButton.disabled = false;
-    folderButton.hidden = !receive;
+    folderButton.hidden = state.mode !== 'receive';
+    state.expired = false;
+    // 没有可用的局域网地址时拿不出二维码，倒计时也就没有意义
+    state.expiresAt = primaryURL ? (result.expiresAt || 0) : 0;
+    setPrimary(null);
     if (primaryURL) {
+      setQRState('live');
       renderQRCode(primaryURL);
     } else {
-      setPlaceholder(state.strings === STRINGS.zh ? '没有可用的局域网地址' : 'No LAN address available');
+      showQRPlaceholder('error');
     }
 
     if (state.mode === 'send' && result.project) {
@@ -746,27 +1143,35 @@
       projectPill.hidden = true;
     }
 
-    setStatus('active', t('waiting'), '');
-    eventLog.textContent = '';
+    if (primaryURL) {
+      setStatus('active', t('waiting'), '');
+    } else {
+      setStatus('error', noAddressText(), '');
+      setPrimary(refreshButton);
+    }
+    renderCountdown();
+    clearLog();
     appendLog(state.strings === STRINGS.zh ?
       ('接续会话已启动，端口 ' + (result.port || '?')) :
       ('Handoff session started on port ' + (result.port || '?')));
 
     // 会话到期后主进程会让令牌失效，这里同步提示
-    if (result.expiresAt) {
-      var remaining = Math.max(0, result.expiresAt - Date.now());
-      clearTimeout(state.expireTimer);
-      state.expireTimer = setTimeout(function () {
-        state.expired = true;
-        setStatus('error', t('expired'), '');
-        appendLog(t('expired'));
-      }, remaining + 500);
+    clearTimeout(state.expireTimer);
+    state.expireTimer = null;
+    if (state.expiresAt) {
+      var remaining = Math.max(0, state.expiresAt - Date.now());
+      state.expireTimer = setTimeout(expireSession, remaining + 500);
     }
   }
 
   HandoffPreload.onStatus(function (status) {
     if (!status || state.expired) return;
     var name = status.fileName || '';
+    // 上一次传输已经完成过：新的活动让取景框和按钮回到「进行中」
+    if (state.qrState === 'done') {
+      setQRState('live');
+      setPrimary(null);
+    }
     switch (status.type) {
       case 'client-connected':
         setStatus('active', t('connected'), t('connectedSub'));
@@ -789,17 +1194,17 @@
         setTransferState('active', t('stateReady'));
         break;
       case 'offer-denied':
-        setStatus('error', t('denied'), '');
+        setStatus('warning', t('denied'), '');
         hideTransfer();
         appendLog(t('eventOfferDenied'));
         break;
       case 'offer-expired':
-        setStatus('error', t('offerExpired'), '');
+        setStatus('warning', t('offerExpired'), '');
         hideTransfer();
         appendLog(t('offerExpired'));
         break;
       case 'offer-cancelled':
-        setStatus('error', t('cancelled'), '');
+        setStatus('warning', t('cancelled'), '');
         hideTransfer();
         appendLog(t('cancelled'));
         break;
@@ -832,7 +1237,7 @@
         });
         // 断连不是失败：进度条停在断点，手机重连后会从断点续传
         setTransferState('paused', t('statePaused'));
-        setStatus('warning', t('statePaused'), '');
+        setStatus('warning', t('pausedTitle'), '');
         appendLog(t('statePaused'));
         break;
       case 'verifying':
@@ -853,10 +1258,14 @@
         });
         setTransferState('done', t('stateDone'));
         setStatus('success', t('received').replace('{name}', name), t('opening'));
+        setQRState('done');
+        setPrimary(closeButton);
         appendLog(t('received').replace('{name}', name));
         break;
       case 'opened':
         setStatus('success', t('opened').replace('{name}', name), '');
+        setQRState('done');
+        setPrimary(closeButton);
         appendLog(t('opened').replace('{name}', name));
         break;
       case 'open-failed':
@@ -879,7 +1288,7 @@
         appendLog(t('downloadStarted').replace('{name}', name));
         break;
       case 'download-denied':
-        setStatus('error', t('downloadDenied'), '');
+        setStatus('warning', t('downloadDenied'), '');
         hideTransfer();
         appendLog(t('downloadDenied') + (status.peer ? ' · ' + status.peer : ''));
         break;
@@ -892,6 +1301,8 @@
         });
         setTransferState('done', t('stateDone'));
         setStatus('success', t('downloaded').replace('{name}', name), '');
+        setQRState('done');
+        setPrimary(closeButton);
         appendLog(t('downloaded').replace('{name}', name));
         break;
       case 'error':
@@ -906,38 +1317,49 @@
     }
   });
 
+  /* ---------- 首帧 ---------- */
+
+  // 主题初值由主进程放在 URL 里（tw-handoff://…?theme=dark），没有时按系统外观推测；
+  // 这样深色模式下开窗不会先闪一下浅色，稍后再用接续主题的实际结果校正
+  (function () {
+    var theme = new URLSearchParams(location.search).get('theme');
+    if ((theme !== 'dark' && theme !== 'light') && window.matchMedia) {
+      theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    applyTheme(theme);
+  })();
+
+  // 模式 / 语言初值同样取自 URL：发送方向要先保存项目，可能要等很久，
+  // 不能在这段时间里显示成「接收」
+  (function () {
+    var query = new URLSearchParams(location.search);
+    applyMode(query.get('mode'), query.get('locale') || 'zh');
+    setStatus('', t('preparing'), '');
+  })();
+
   HandoffPreload.getTheme().then(applyTheme).catch(function () {
-    applyTheme('light');
+    // 取不到主题时保留首帧的推测
   });
 
+  setInterval(renderCountdown, 1000);
+
   HandoffPreload.start().then(function (result) {
+    applyMode(result && result.mode, result && result.locale);
     if (!result || !result.success) {
-      state.strings = result && String(result.locale || '').toLowerCase().indexOf('zh') === 0 ?
-        STRINGS.zh : STRINGS.en;
       if (result && result.needSave) {
         // 传输前必须保存：用户取消或保存失败时不开会话，给出明确提示
-        modeBadge.textContent = state.mode === 'send' ? t('badgeSend') : t('badgeReceive');
-        document.getElementById('title').textContent = t('sendTitle');
-        document.getElementById('subtitle').textContent = t('sendSubtitle');
-        projectLabel.textContent = t('projectLabel');
-        qrHint.textContent = t('qrHintSend');
-        renderUsage();
-        setPlaceholder(t('needSave'));
-        setStatus('warning', t('needSave'), t('needSaveSub'));
+        failSession('warning', t('needSave'), t('needSaveSub'));
+      } else {
         // 启动失败通常是临时的（目录权限 / 端口），允许用户手动重试
-        refreshButton.disabled = false;
-        return;
+        failSession('error', t('startFailed').replace('{message}', (result && result.error) || ''), '');
       }
-      setStatus('error', t('startFailed').replace('{message}', (result && result.error) || ''), '');
-      setPlaceholder(state.strings === STRINGS.zh ? '接续服务启动失败' : 'Failed to start handoff');
       refreshButton.disabled = false;
       return;
     }
-    state.strings = String(result.locale || '').toLowerCase().indexOf('zh') === 0 ?
-      STRINGS.zh : STRINGS.en;
     initSession(result);
   }).catch(function (error) {
-    setStatus('error', String(error && error.message ? error.message : error), '');
+    failSession('error', String(error && error.message ? error.message : error), '');
+    refreshButton.disabled = false;
   });
 })();
 </script>

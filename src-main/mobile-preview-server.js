@@ -25,6 +25,51 @@ const DEFAULT_PORT = 8601;
 const MAX_PORT_ATTEMPTS = 20;
 
 /**
+ * 判断 IPv4 地址是否属于私网 / 回环 / 链路本地范围。
+ * @param {string} ip
+ * @returns {boolean}
+ */
+const isPrivateIPv4 = (ip) => {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  return (
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    a === 127 ||
+    (a === 169 && b === 254)
+  );
+};
+
+/**
+ * 只允许局域网内的设备访问：公网来源或解析不出来的地址一律拒绝。
+ * @param {string} address
+ * @returns {boolean}
+ */
+const isPrivateAddress = (address) => {
+  if (!address) return false;
+  let ip = String(address).trim();
+  const zoneIndex = ip.indexOf('%');
+  if (zoneIndex !== -1) ip = ip.slice(0, zoneIndex);
+  // 双栈监听时 IPv4 连接通常以 ::ffff:a.b.c.d 的形式出现
+  if (ip.toLowerCase().startsWith('::ffff:')) {
+    ip = ip.slice(7);
+  }
+  if (ip.includes(':')) {
+    const lower = ip.toLowerCase();
+    return (
+      lower === '::1' ||
+      /^f[cd][0-9a-f]{2}:/.test(lower) ||
+      /^fe[89ab][0-9a-f]:/.test(lower)
+    );
+  }
+  return isPrivateIPv4(ip);
+};
+
+/**
  * 局域网 IPv4 地址。优先返回常见的私有网段，避免选到虚拟网卡的地址。
  * @returns {string[]}
  */
@@ -190,6 +235,13 @@ class MobilePreviewServer {
    * @param {http.ServerResponse} res
    */
   async handleRequest (req, res) {
+    const remoteAddress = req.socket && req.socket.remoteAddress;
+    if (!isPrivateAddress(remoteAddress)) {
+      res.writeHead(403, {'Content-Type': 'text/plain; charset=utf-8'});
+      res.end('仅允许局域网内设备访问');
+      return;
+    }
+
     let requestUrl;
     try {
       requestUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -301,3 +353,4 @@ class MobilePreviewServer {
 
 module.exports = MobilePreviewServer;
 module.exports.getLocalIPv4Addresses = getLocalIPv4Addresses;
+module.exports.isPrivateAddress = isPrivateAddress;

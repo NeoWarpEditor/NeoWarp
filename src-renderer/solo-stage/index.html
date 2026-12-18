@@ -32,8 +32,8 @@
         #stage-canvas {
             position: absolute;
             display: block;
-            image-rendering: pixelated;
-            image-rendering: crisp-edges;
+            /* 平滑缩放：帧的分辨率已对齐窗口设备像素（编辑器按显示区出图），
+               近似 1:1 显示；偶发的非整数倍缩放用平滑插值而不是硬像素块 */
             cursor: pointer;
         }
         #hint {
@@ -85,6 +85,34 @@
         }
         .monitor.large .m-label { display: none; }
         .monitor.large .m-value { margin: 2px 4px; }
+        .monitor.slider { min-width: 110px; }
+        .monitor.slider .m-slider {
+            position: relative;
+            height: 14px;
+            margin: 0 7px 4px;
+        }
+        .monitor.slider .m-slider-track,
+        .monitor.slider .m-slider-fill {
+            position: absolute;
+            left: 0;
+            top: 5px;
+            height: 4px;
+            border-radius: 2px;
+        }
+        .monitor.slider .m-slider-track { right: 0; background: #c6c6c6; }
+        .monitor.slider .m-slider-fill { width: 0; background: #4c97ff; }
+        .monitor.slider .m-slider-knob {
+            position: absolute;
+            top: 1px;
+            left: 0;
+            width: 12px;
+            height: 12px;
+            margin-left: -6px;
+            box-sizing: border-box;
+            border-radius: 50%;
+            background: #fff;
+            border: 2px solid #4c97ff;
+        }
         .monitor.list .m-value {
             margin: 0 3px 3px;
             padding: 0;
@@ -298,6 +326,25 @@
             // 监视器 id → DOM 元素，避免整层重建导致列表滚动位置丢失
             var monitorEls = new Map();
 
+            // 把舞台显示区的设备像素尺寸报给主进程（120ms 防抖），
+            // 编辑器按这个分辨率出图，画面与屏幕像素近似 1:1
+            var lastReportedSize = {width: 0, height: 0};
+            var sizeReportTimer = 0;
+            function reportStageAreaSize() {
+                if (sizeReportTimer) return;
+                sizeReportTimer = setTimeout(function () {
+                    sizeReportTimer = 0;
+                    var rect = stageArea.getBoundingClientRect();
+                    var dpr = window.devicePixelRatio || 1;
+                    var w = Math.round(rect.width * dpr);
+                    var h = Math.round(rect.height * dpr);
+                    if (w > 0 && h > 0 && (w !== lastReportedSize.width || h !== lastReportedSize.height)) {
+                        lastReportedSize = {width: w, height: h};
+                        SoloStagePreload.sendStageAreaSize(lastReportedSize);
+                    }
+                }, 120);
+            }
+
             function resizeCanvas() {
                 // 以舞台区容器为基准等比缩放并居中；容器本身保持在文档流里，
                 // 画布绝对定位不会把它挤走
@@ -320,19 +367,28 @@
                 overlayLayer.style.width = canvasRect.width + 'px';
                 overlayLayer.style.height = canvasRect.height + 'px';
                 renderOverlays();
+                reportStageAreaSize();
             }
             window.addEventListener('resize', resizeCanvas);
             resizeCanvas();
 
-            function setStageDimensions(width, height) {
+            // 位图尺寸跟随帧：出图分辨率由编辑器按本窗口的设备像素决定，
+            // 与舞台原生尺寸无关（以前两者相等，现在解耦了）
+            function setCanvasBitmapSize(width, height) {
                 width = Math.max(1, Math.round(width));
                 height = Math.max(1, Math.round(height));
-                // 位图尺寸必须始终对齐舞台尺寸：canvas 初始是 HTML 默认的 300×150，
-                // 若首帧恰好是 480×360，“尺寸没变”分支会跳过赋值，画面被裁切变形
+                // canvas 初始是 HTML 默认的 300×150；尺寸一致时跳过赋值，
+                // 避免无谓地清空画布内容
                 if (canvas.width !== width || canvas.height !== height) {
                     canvas.width = width;
                     canvas.height = height;
                 }
+            }
+
+            // 舞台原生尺寸（监视器坐标系的分母）：随覆盖层消息同步
+            function setStageNativeSize(width, height) {
+                width = Math.max(1, Math.round(width));
+                height = Math.max(1, Math.round(height));
                 if (STAGE_WIDTH !== width || STAGE_HEIGHT !== height) {
                     STAGE_WIDTH = width;
                     STAGE_HEIGHT = height;
@@ -344,9 +400,10 @@
                 var img = new Image();
                 img.onload = function () {
                     if (img.naturalWidth && img.naturalHeight) {
-                        setStageDimensions(img.naturalWidth, img.naturalHeight);
+                        setCanvasBitmapSize(img.naturalWidth, img.naturalHeight);
+                        // 位图与画布同尺寸：1:1 平移绘制，不做拉伸
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
                     }
-                    ctx.drawImage(img, 0, 0, STAGE_WIDTH, STAGE_HEIGHT);
                     if (hint) hint.classList.add('hidden');
                 };
                 img.src = dataURL;
@@ -383,15 +440,23 @@
                     seen.add(m.id);
                     var el = monitorEls.get(m.id);
                     var isList = m.mode === 'list';
-                    if (!el) {
-                        el = document.createElement('div');
-                        el.className = 'monitor';
-                        el.innerHTML = '<div class="m-label"></div><div class="m-value"></div>';
-                        overlayLayer.appendChild(el);
-                        monitorEls.set(m.id, el);
-                        if (isList) el.__listKey = null;
+                    var isSlider = !isList && m.mode === 'slider';
+                    var shape = isList ? 'list' : (m.mode === 'large' ? 'large' : (isSlider ? 'slider' : 'default'));
+                    if (!el || el.__shape !== shape) {
+                        if (!el) {
+                            el = document.createElement('div');
+                            overlayLayer.appendChild(el);
+                            monitorEls.set(m.id, el);
+                        }
+                        el.__shape = shape;
+                        el.__listKey = null;
+                        el.innerHTML = '<div class="m-label"></div><div class="m-value"></div>' +
+                            (isSlider
+                                ? '<div class="m-slider"><div class="m-slider-track"></div>' +
+                                  '<div class="m-slider-fill"></div><div class="m-slider-knob"></div></div>'
+                                : '');
                     }
-                    el.className = 'monitor' + (isList ? ' list' : (m.mode === 'large' ? ' large' : ''));
+                    el.className = 'monitor' + (isList ? ' list' : (m.mode === 'large' ? ' large' : (isSlider ? ' slider' : '')));
                     // x/y 为空 = VM 让界面自动排位：在左上角纵向堆叠
                     var mx = (typeof m.x === 'number' ? m.x : 5);
                     var my = (typeof m.y === 'number' ? m.y : 5 + autoIndex * 34);
@@ -413,6 +478,18 @@
                         }
                     } else {
                         valueEl.textContent = String(m.value);
+                        if (isSlider) {
+                            var sliderMin = typeof m.sliderMin === 'number' ? m.sliderMin : 0;
+                            var sliderMax = typeof m.sliderMax === 'number' ? m.sliderMax : 100;
+                            var numericValue = parseFloat(m.value);
+                            var ratio = (isNaN(numericValue) || sliderMax <= sliderMin)
+                                ? 0
+                                : Math.max(0, Math.min(1, (numericValue - sliderMin) / (sliderMax - sliderMin)));
+                            var fillEl = el.querySelector('.m-slider-fill');
+                            var knobEl = el.querySelector('.m-slider-knob');
+                            if (fillEl) fillEl.style.width = (ratio * 100) + '%';
+                            if (knobEl) knobEl.style.left = (ratio * 100) + '%';
+                        }
                     }
                 }
                 // 移除本轮没有的监视器
@@ -457,6 +534,10 @@
             SoloStagePreload.onOverlays(function (data) {
                 if (!data) return;
                 try {
+                    // 舞台原生尺寸随覆盖层一起同步：监视器坐标要按它换算
+                    if (data.stageWidth > 0 && data.stageHeight > 0) {
+                        setStageNativeSize(data.stageWidth, data.stageHeight);
+                    }
                     renderMonitors(data.monitors || []);
                     renderPrompt(data.prompt);
                 } catch (e) {

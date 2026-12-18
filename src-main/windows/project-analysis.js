@@ -1,6 +1,7 @@
 const AbstractWindow = require('./abstract');
-const {ipcMain} = require('electron');
+const {ipcMain, nativeTheme} = require('electron');
 const zlib = require('zlib');
+const settings = require('../settings');
 
 class ProjectAnalysisWindow extends AbstractWindow {
   constructor (editorWindow) {
@@ -137,7 +138,14 @@ class ProjectAnalysisWindow extends AbstractWindow {
   }
 
   getBackgroundColor () {
-    return '#f2f2f7';
+    // 跟随全局 UI 主题，窗口底色与报告页面一致，深色模式下开窗不会先闪一下浅色
+    if (settings.uiTheme === 'dark') {
+      return '#000000';
+    }
+    if (settings.uiTheme === 'light') {
+      return '#fbfbfd';
+    }
+    return nativeTheme.shouldUseDarkColors ? '#000000' : '#fbfbfd';
   }
 
   static show (editorWindow) {

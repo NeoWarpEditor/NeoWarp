@@ -15,7 +15,7 @@
     "ai:schema": "node scripts/gen-opcode-schema.js --write",
     "ai:prompt": "node scripts/build-system-prompt.js --write",
     "ai:check": "node scripts/gen-opcode-schema.js --check && node scripts/build-system-prompt.js --check",
-    "ai:test": "node scripts/test-dsl-roundtrip.js && node scripts/test-dsl-validation.js && node scripts/test-delete-block.js && node scripts/test-ai-operations.js && node scripts/test-ai-context.js && node scripts/test-ai-runtime.js && node scripts/test-solo-js-edit.js && node scripts/test-data-tools.js && node scripts/test-stream-retry.js && node scripts/test-tool-loop.js && node scripts/test-context-compaction.js && node scripts/test-ai-undo-journal.js",
+    "ai:test": "node scripts/test-dsl-roundtrip.js && node scripts/test-dsl-validation.js && node scripts/test-delete-block.js && node scripts/test-ai-operations.js && node scripts/test-ai-context.js && node scripts/test-ai-runtime.js && node scripts/test-solo-js-edit.js && node scripts/test-data-tools.js && node scripts/test-stream-retry.js && node scripts/test-tool-loop.js && node scripts/test-context-compaction.js && node scripts/test-ai-undo-journal.js && node scripts/test-solo-stage-stream.js",
     "electron:package:dir": "electron-builder --dir",
     "electron:build": "electron-builder"
   },

@@ -140,6 +140,14 @@ const generateJSON = (releases) => {
   fs.writeFileSync(path, JSON.stringify(data, null, 2));
 };
 
+const changelogPath = pathUtil.join(import.meta.dirname, '../changelog.md');
+
+// changelog.md was removed from the repo; without it there is nothing to parse.
+if (!fs.existsSync(changelogPath)) {
+  console.warn('changelog.md not found - skipping changelog generation.');
+  process.exit(0);
+}
+
 const releases = parse();
 generateHomepage(releases);
 generateMetainfo(releases);

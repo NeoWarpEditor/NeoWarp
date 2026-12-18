@@ -249,19 +249,28 @@ const MISC_SHIM = ['../assets/shims/misc.js'];
 
 /** 手机预览面板：网页版是 WebRTC 实时串流而非局域网独立副本，调整说明文案 */
 function enhanceMobilePreview (html) {
-  return html
-    .replace(/<h1>手机预览<\/h1>/, '<h1>手机观看舞台</h1>')
-    .replace(/<p class="subtitle">用手机扫码或打开链接，即可在其他设备上运行当前项目<\/p>/,
-      '<p class="subtitle">用手机扫码，实时观看当前项目的舞台画面并远程控制</p>')
-    .replace(/<li>确保手机与这台电脑连接在同一个 Wi-Fi 或局域网中。<\/li>/,
-      '<li>手机和电脑都联网即可，通过浏览器点对点（WebRTC）直连，画面实时同步。</li>')
-    .replace(/<li>页面会自动下载当前项目并开始运行，可以直接在手机上点击、拖动操作。<\/li>/,
-      '<li>手机端实时显示电脑端舞台画面，可用底部按钮远程点击绿旗、暂停或停止。</li>')
-    .replace(/<p class="note">([\s\S]*?)<\/p>/,
-      '<p class="note">手机端看到的就是电脑端编辑器的实时舞台画面（含监视器与提问框）。<br>' +
-      '关闭这个窗口会断开手机端连接。<br>如果无法连接，请检查电脑网络对 WebRTC 的限制。</p>')
-    .replace(/setStatus\('预览服务已启动，端口 ' \+ result\.port, 'ok'\)/,
-      'setStatus(result.port === \'P2P\' ? \'P2P 实时串流已就绪，请扫码连接\' : \'预览服务已启动，端口 \' + result.port, \'ok\')');
+  const swaps = [
+    [/<h1>手机预览<\/h1>/, '<h1>手机观看舞台</h1>'],
+    [/，即可在其他设备上运行当前项目<\/span>/, '，即可实时观看当前项目的舞台画面并远程控制</span>'],
+    [/data-ready="运行中"/, 'data-ready="已就绪"'],
+    [/<span class="step-text">确保手机与这台电脑连接在同一个 Wi-Fi 或局域网中。<\/span>/,
+      '<span class="step-text">手机和电脑都联网即可，通过浏览器点对点（WebRTC）直连，画面实时同步。</span>'],
+    [/<span class="step-text">页面会自动下载当前项目并开始运行，可以直接在手机上点击、拖动操作。<\/span>/,
+      '<span class="step-text">手机端实时显示电脑端舞台画面，可用底部按钮远程点击绿旗、暂停或停止。</span>'],
+    [/<p class="note">[\s\S]*?<\/p>/,
+      '<p class="note">手机端看到的就是电脑端编辑器的实时舞台画面（含监视器与提问框）。' +
+      '关闭这个窗口会断开手机端连接。如果无法连接，请检查电脑网络对 WebRTC 的限制。</p>']
+  ];
+  let result = html;
+  for (const [pattern, replacement] of swaps) {
+    // 每条替换都必须命中：桌面版页面改了结构或文案时直接报错，
+    // 否则网页版会悄悄用回桌面版的说明（局域网、下载项目等）
+    if (!pattern.test(result)) {
+      throw new Error(`手机预览页面与网页版文案替换规则不匹配：${pattern}`);
+    }
+    result = result.replace(pattern, replacement);
+  }
+  return result;
 }
 
 /** 页面清单：源路径 -> 输出路径 + 需要的 shim */

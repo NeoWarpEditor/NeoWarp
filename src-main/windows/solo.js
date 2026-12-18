@@ -165,6 +165,8 @@ class SoloWindow extends AIAssistantWindow {
   constructor () {
     // 初始不带编辑器；用户选择 sb3 后才挂隐藏编辑器
     super(null);
+    // NeoWarp AI 的按工程分项目聊天记录功能不作用于 SOLO
+    this.isSoloWindow = true;
 
     /**
      * 当前选中的工程
@@ -177,6 +179,12 @@ class SoloWindow extends AIAssistantWindow {
      * @type {SoloStageWindow|null}
      */
     this.stageWindow = null;
+    /** 舞台窗口显示区（画面部分）的设备像素尺寸，由舞台页面上报 */
+    this.stageAreaSize = null;
+    /** 舞台窗口当前是否可见（未被最小化/隐藏） */
+    this.stageWindowVisible = false;
+    /** 舞台画面流是否已开启（出图档位更新的前提） */
+    this.stageStreamActive = false;
     // 用户手动暂停状态（与 VM 帧循环是否在跑区分开：stopAll 后帧循环还转着，
     // 但工程不再运行；这里只记录"暂停按钮按下过"）
     this.stagePaused = false;
@@ -1021,8 +1029,14 @@ class SoloWindow extends AIAssistantWindow {
    */
   startStageStream () {
     if (this.editorWindow && !this.editorWindow.window.isDestroyed()) {
+      this.stageStreamActive = true;
       try {
-        this.editorWindow.window.webContents.send('solo-stage-stream', {active: true});
+        // size = 舞台窗口显示区的设备像素：有它编辑器就按高分辨率出图；
+        // 没有可见的舞台窗口时为 null，编辑器退回舞台原生分辨率（预览档）
+        this.editorWindow.window.webContents.send('solo-stage-stream', {
+          active: true,
+          size: this.isStageWindowVisible() ? this.stageAreaSize : null
+        });
       } catch (e) {
         // Window might be closing
       }
@@ -1030,9 +1044,58 @@ class SoloWindow extends AIAssistantWindow {
   }
 
   stopStageStream () {
+    this.stageStreamActive = false;
     if (this.editorWindow && !this.editorWindow.window.isDestroyed()) {
       try {
         this.editorWindow.window.webContents.send('solo-stage-stream', {active: false});
+      } catch (e) {
+        // Window might be closing
+      }
+    }
+  }
+
+  /** 舞台窗口当前是否可见（存在且未被最小化/隐藏） */
+  isStageWindowVisible () {
+    return !!this.stageWindow && !this.stageWindow.window.isDestroyed() && this.stageWindowVisible;
+  }
+
+  /**
+   * 舞台窗口的可见性或显示区尺寸变化 → 更新编辑器的出图档位。
+   * 重复发送没有副作用（编辑器侧 startSoloStream 幂等，参数即时生效）。
+   */
+  updateStageStreamMode () {
+    if (!this.stageStreamActive) return;
+    if (this.editorWindow && !this.editorWindow.window.isDestroyed()) {
+      try {
+        this.editorWindow.window.webContents.send('solo-stage-stream', {
+          active: true,
+          size: this.isStageWindowVisible() ? this.stageAreaSize : null
+        });
+      } catch (e) {
+        // Window might be closing
+      }
+    }
+  }
+
+  /** 舞台页面上报的显示区（画面部分）设备像素尺寸 */
+  handleStageAreaSize (size) {
+    if (!size || !(size.width > 0) || !(size.height > 0)) return;
+    this.stageAreaSize = {width: Math.round(size.width), height: Math.round(size.height)};
+    this.updateStageStreamMode();
+  }
+
+  /** 舞台窗口可见性变化（最小化/还原/显示/隐藏） */
+  handleStageWindowVisibility (visible) {
+    this.stageWindowVisible = !!visible;
+    this.updateStageStreamMode();
+  }
+
+  /** 请求编辑器立刻补一帧并重发覆盖层（舞台窗口刚打开时，静止工程也要有画面） */
+  requestStageRefresh () {
+    if (!this.stageStreamActive) return;
+    if (this.editorWindow && !this.editorWindow.window.isDestroyed()) {
+      try {
+        this.editorWindow.window.webContents.send('solo-stage-refresh', {});
       } catch (e) {
         // Window might be closing
       }
@@ -1063,6 +1126,8 @@ class SoloWindow extends AIAssistantWindow {
 
   handleStageWindowClosed () {
     this.stageWindow = null;
+    this.stageWindowVisible = false;
+    this.updateStageStreamMode();
   }
 
   /**

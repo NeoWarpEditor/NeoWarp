@@ -923,6 +923,10 @@
         saveFile: function () { return Promise.resolve(null); },
         listProjects: function () { return Promise.resolve([]); },
         importToProject: function () { return Promise.resolve({ success: false, error: '当前环境不支持导出到 Scratch 项目' }); },
+        autosaveSave: function () { return Promise.resolve(null); },
+        autosaveLoad: function () { return Promise.resolve(null); },
+        autosaveClear: function () { return Promise.resolve(null); },
+        confirmClose: function () {},
         onProjectsChanged: function () {}
       };
       function ipcListProjects () {
@@ -1228,6 +1232,7 @@
         setTool('move');
         fitZoom();
         syncAll();
+        markClean();
       }
       function createRasterLayer (name, w, h) {
         return {
@@ -1310,6 +1315,7 @@
         histIndex = editHistory.length - 1;
         refreshHistory();
         refreshUndoButtons();
+        markDirty();
       }
       function gotoHistory (i) {
         if (i < 0 || i >= editHistory.length || i === histIndex) return;
@@ -1319,6 +1325,7 @@
         syncAll();
         refreshHistory();
         refreshUndoButtons();
+        markDirty();
       }
       function undo () { if (histIndex > 0) gotoHistory(histIndex - 1); else toast(L.noUndo); }
       function redo () { if (histIndex < editHistory.length - 1) gotoHistory(histIndex + 1); else toast(L.noRedo); }
@@ -6633,6 +6640,7 @@
         pushHistory(name ? L.opened(name) : (IS_ZH ? '打开' : 'Open'));
         setTool('move');
         fitZoom(); syncAll();
+        markClean();
         if (name) toast(L.opened(name));
       }
       function documentTitle (name) { $('doc-title').textContent = name || L.untitled; }
@@ -6665,7 +6673,8 @@
         actions.appendChild(cancel); actions.appendChild(ok); modalEl.appendChild(actions);
         modalMask.classList.add('visible');
       }
-      function doExport () {
+      /** 把当前文档按导出设置压平成可保存的负载（导出和「保存并关闭」共用） */
+      function exportPayload () {
         var out = composite();
         if (exportState.format === 'image/jpeg') {
           var flat = makeCanvas(out.width, out.height);
@@ -6676,20 +6685,233 @@
         }
         var ext = exportState.format === 'image/png' ? 'png' : (exportState.format === 'image/jpeg' ? 'jpg' : 'webp');
         var dataUrl = out.toDataURL(exportState.format, exportState.quality);
-        var base64 = dataUrl.split(',')[1] || '';
+        return { ext: ext, dataUrl: dataUrl, base64: dataUrl.split(',')[1] || '' };
+      }
+      function doExport () {
+        var payload = exportPayload();
+        var name = (currentName() || 'image') + '.' + payload.ext;
         IPC.saveFile({
-          defaultName: (currentName() || 'image') + '.' + ext,
-          name: (currentName() || 'image') + '.' + ext,
+          defaultName: name,
+          name: name,
           mime: exportState.format,
-          data: base64,
-          dataUrl: dataUrl
+          data: payload.base64,
+          dataUrl: payload.dataUrl
         }).then(function (result) {
-          if (result === 'saved' || (result && result.name)) toast(L.saved);
+          if (result === 'saved' || (result && result.name)) { toast(L.saved); markClean(); }
         });
       }
       function currentName () {
         var t = $('doc-title').textContent;
         return (!t || t === L.untitled) ? null : t;
+      }
+
+      // ---------- 24.5 未保存修改：自动保存、关闭确认与崩溃恢复 ----------
+      // docDirty = 当前文档相对「最近一次保存 / 打开 / 新建」有改动。
+      // 有改动期间每隔几秒把整份文档（含每个图层的画布内容）序列化成 JSON 交给主进程落盘：
+      // 进程被杀 / 断电后文件会留在磁盘上，下次启动时自动恢复（restoreFromAutosave）；
+      // 正常关闭前一定会走到 markClean() 把文件删掉，这样「文件还在」就等价于「上次是异常退出」。
+      var docDirty = false;
+      var autosaveTimer = 0;
+      var autosaveBroken = false; // 画布被跨域内容污染等原因导致无法序列化时置位，停止重试
+      function markDirty () {
+        if (!doc) return;
+        docDirty = true;
+        scheduleAutosave();
+      }
+      function markClean () {
+        docDirty = false;
+        cancelAutosave();
+        if (typeof IPC.autosaveClear === 'function') Promise.resolve(IPC.autosaveClear()).catch(function () {});
+      }
+      function scheduleAutosave () {
+        if (autosaveBroken || typeof IPC.autosaveSave !== 'function') return;
+        cancelAutosave();
+        autosaveTimer = setTimeout(flushAutosave, 4000);
+      }
+      function cancelAutosave () {
+        if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = 0; }
+      }
+      function flushAutosave () {
+        autosaveTimer = 0;
+        if (!docDirty || !doc || autosaveBroken || typeof IPC.autosaveSave !== 'function') return;
+        var json;
+        try {
+          json = serializeDocForAutosave();
+        } catch (error) {
+          autosaveBroken = true; // 例如画布被跨域图片污染，toDataURL 抛 SecurityError
+          return;
+        }
+        Promise.resolve(IPC.autosaveSave({ json: json })).catch(function () {});
+      }
+      function serializeLayerForAutosave (l) {
+        var out = {};
+        for (var k in l) {
+          if (!Object.prototype.hasOwnProperty.call(l, k)) continue;
+          if (k.charAt(0) === '_') continue; // 缩略图缓存等临时字段不入档
+          out[k] = l[k];
+        }
+        if (l.canvas) {
+          out.canvasData = l.canvas.toDataURL('image/png');
+          delete out.canvas;
+        }
+        if (l.box) out.box = { x: l.box.x, y: l.box.y, w: l.box.w, h: l.box.h, rot: l.box.rot || 0 };
+        if (l.adj) out.adj = Object.assign({}, l.adj);
+        if (l.shadow) out.shadow = Object.assign({}, l.shadow);
+        if (l.bg) out.bg = Object.assign({}, l.bg);
+        return out;
+      }
+      function serializeDocForAutosave () {
+        return JSON.stringify({
+          version: 1,
+          savedAt: Date.now(),
+          title: currentName() || '',
+          width: doc.width,
+          height: doc.height,
+          activeId: activeId,
+          layers: doc.layers.map(serializeLayerForAutosave)
+        });
+      }
+      function restoreLayerFromAutosave (data) {
+        var l = {};
+        for (var k in data) {
+          if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
+          if (k === 'canvasData') continue;
+          l[k] = data[k];
+        }
+        if (l.box) l.box = { x: l.box.x, y: l.box.y, w: l.box.w, h: l.box.h, rot: l.box.rot || 0 };
+        if (l.adj) l.adj = Object.assign({}, defaultAdj(), l.adj);
+        if (data.canvasData) l.canvas = makeCanvas(doc.width, doc.height); // 占位画布，图片就绪后画入
+        return l;
+      }
+      function restoreFromAutosave (json) {
+        if (doc) return Promise.resolve(false);
+        var data;
+        try {
+          data = JSON.parse(json);
+        } catch (error) {
+          return Promise.resolve(false);
+        }
+        if (!data || data.version !== 1 || !(data.width > 0) || !(data.height > 0) ||
+            !Array.isArray(data.layers) || !data.layers.length) return Promise.resolve(false);
+        doc = { width: data.width, height: data.height, layers: [] };
+        var maxId = 0;
+        var canvasItems = [];
+        data.layers.forEach(function (dl) {
+          var l = restoreLayerFromAutosave(dl);
+          if (typeof l.id === 'number' && l.id > maxId) maxId = l.id;
+          doc.layers.push(l);
+          if (dl.canvasData) canvasItems.push({ layer: l, url: dl.canvasData });
+        });
+        layerSeq = maxId + 1;
+        activeId = findLayer(data.activeId) ? data.activeId : doc.layers[0].id;
+        sel = null; cropRect = null; xform = null;
+        editHistory = []; histIndex = -1;
+        documentTitle(data.title || L.untitled);
+        setTool('move');
+        fitZoom();
+        syncAll();
+        // 栅格图层的画布内容是异步解码的：全部就绪后计入历史并视为未保存
+        return Promise.all(canvasItems.map(function (item) {
+          return new Promise(function (resolve) {
+            var img = new Image();
+            img.onload = function () {
+              item.layer.canvas.getContext('2d').drawImage(img, 0, 0);
+              resolve(true);
+            };
+            img.onerror = function () { resolve(false); };
+            img.src = item.url;
+          });
+        })).then(function () {
+          cancelAutosave();
+          pushHistory(IS_ZH ? '恢复上次中断的项目' : 'Recovered');
+          markDirty();
+          syncAll();
+          return true;
+        });
+      }
+      function initRecovery () {
+        if (typeof IPC.autosaveLoad !== 'function') return;
+        Promise.resolve(IPC.autosaveLoad()).then(function (json) {
+          if (!json) return;
+          restoreFromAutosave(json).then(function (ok) {
+            if (ok) {
+              toast(IS_ZH ? '已恢复上次中断的项目（尚未保存）' : 'Recovered the interrupted project (not saved yet)');
+            } else if (typeof IPC.autosaveClear === 'function') {
+              Promise.resolve(IPC.autosaveClear()).catch(function () {});
+            }
+          });
+        }, function () {});
+      }
+      function requestCloseFromMain () {
+        if (!docDirty || !doc) {
+          // 没有未保存的修改：清一次兜底文件后直接放行
+          markClean();
+          if (typeof IPC.confirmClose === 'function') IPC.confirmClose();
+          return;
+        }
+        openCloseConfirmModal();
+      }
+      function openCloseConfirmModal () {
+        modalEl.innerHTML = '';
+        var h = document.createElement('h3');
+        h.textContent = IS_ZH ? '未保存的修改' : 'Unsaved Changes';
+        modalEl.appendChild(h);
+        var p = document.createElement('div');
+        p.className = 'hint-text';
+        p.style.marginBottom = '12px';
+        p.textContent = IS_ZH ? '当前图片有修改尚未保存，关闭前要保存吗？' : 'This image has unsaved changes. Save before closing?';
+        modalEl.appendChild(p);
+        var actions = document.createElement('div');
+        actions.className = 'mactions';
+        var cancelBtn = document.createElement('button');
+        cancelBtn.className = 'btn-cancel';
+        cancelBtn.textContent = IS_ZH ? '取消' : 'Cancel';
+        cancelBtn.addEventListener('click', closeModal);
+        var discardBtn = document.createElement('button');
+        discardBtn.className = 'btn-cancel';
+        discardBtn.textContent = IS_ZH ? '不保存' : "Don't Save";
+        discardBtn.addEventListener('click', function () { closeModal(); discardAndClose(); });
+        var saveBtn = document.createElement('button');
+        saveBtn.className = 'btn-ok';
+        saveBtn.textContent = IS_ZH ? '保存并关闭' : 'Save & Close';
+        saveBtn.addEventListener('click', function () { closeModal(); saveAndClose(); });
+        actions.appendChild(cancelBtn);
+        actions.appendChild(discardBtn);
+        actions.appendChild(saveBtn);
+        modalEl.appendChild(actions);
+        modalMask.classList.add('visible');
+      }
+      function discardAndClose () {
+        markClean();
+        if (typeof IPC.confirmClose === 'function') IPC.confirmClose();
+      }
+      function saveAndClose () {
+        if (!doc) { discardAndClose(); return; }
+        var payload;
+        try {
+          payload = exportPayload();
+        } catch (error) {
+          toast(IS_ZH ? '保存失败：' + ((error && error.message) || error) : 'Save failed: ' + ((error && error.message) || error));
+          return;
+        }
+        var name = (currentName() || 'image') + '.' + payload.ext;
+        IPC.saveFile({
+          defaultName: name,
+          name: name,
+          mime: exportState.format,
+          data: payload.base64,
+          dataUrl: payload.dataUrl
+        }).then(function (result) {
+          if (result === 'saved' || (result && result.name)) {
+            toast(L.saved);
+            markClean();
+            if (typeof IPC.confirmClose === 'function') IPC.confirmClose();
+          } else {
+            toast(IS_ZH ? '已取消保存，窗口保持打开' : 'Save cancelled; window kept open');
+          }
+        }, function () {
+          toast(IS_ZH ? '保存失败，窗口保持打开' : 'Save failed; window kept open');
+        });
       }
 
       // ---------- 25. 导出到已打开的 Scratch 项目 ----------
@@ -9552,15 +9774,13 @@
         aiScrollBottom();
       }
       /**
-       * 处理一条用户请求：反复「请求模型 → 执行它给出的工具调用」，直到模型不再调用工具或达到轮数上限。
+       * 处理一条用户请求：反复「请求模型 → 执行它给出的工具调用」，直到模型不再调用工具为止。
        * 每一轮都把文档的最新状态随提示词发给模型，所以后一轮能看到前一轮工具执行后的结果。
        */
       async function aiRunAgent (target) {
-        var MAX_ROUNDS = 8;
         var turn = aiStartTurn();
-        var lastNote = '';
         var failures = {}; // 同一个调用（工具名 + 参数）失败的次数
-        for (var round = 0; round < MAX_ROUNDS; round++) {
+        for (var round = 0; ; round++) {
           var messages = aiOpenAiMessages(target);
           var roundUI = aiCreateRoundUI(turn.processBody);
           var result;
@@ -9644,11 +9864,8 @@
             content: (IS_ZH ? '工具执行结果如下。若任务已完成，请用一两句话总结；若还需继续修改，可继续输出工具调用。\n' : 'Tool results below. If the task is complete, summarize briefly; otherwise continue with more tool calls.\n') + resultLines.join('\n')
           });
           aiScrollBottom();
-          if (round === MAX_ROUNDS - 1) {
-            lastNote = IS_ZH ? '已达到单次最多 ' + MAX_ROUNDS + ' 轮工具调用，可以继续发消息让 AI 接着处理。' : 'Reached the ' + MAX_ROUNDS + '-round tool limit; send another message to continue.';
-          }
         }
-        aiFinishTurn(turn, lastNote);
+        aiFinishTurn(turn, '');
       }
       function aiAutoGrow () {
         var input = aiEls.input;
@@ -9861,6 +10078,15 @@
         window.addEventListener('keydown', keydown);
         window.addEventListener('keyup', keyup);
         window.addEventListener('blur', function () { mod.shift = mod.alt = mod.ctrl = false; spaceDown = false; updateCursor(); });
+
+        // 主进程请求关闭窗口：无修改直接放行，有修改弹出「保存并关闭 / 不保存 / 取消」
+        if (typeof IPC.onRequestClose === 'function') IPC.onRequestClose(requestCloseFromMain);
+        // 上次异常退出遗留的恢复文件：自动打开中断时的项目
+        initRecovery();
+        // 窗口被最小化 / 遮挡时立即落盘一次，缩小断电时可能丢失的编辑内容窗口
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'hidden') flushAutosave();
+        });
 
         aiInit();
         updateEmptyState();

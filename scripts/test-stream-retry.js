@@ -130,8 +130,8 @@ function runHarness(script, onOverflow) {
         'handleWorkflowTurnEnd', 'retryAfterContextOverflow',
         'generationAbortRequested',
         'turnHasStreamOutput',
-        // tool-loop state introduced with the per-turn round limit and the repeated-failure hint
-        'turnToolRounds', 'turnFailureStreak', 'MAX_TOOL_ROUNDS_PER_TURN', 'READ_ONLY_TOOLS', 'tf',
+        // tool-loop state: the repeated-failure hint
+        'turnFailureStreak', 'READ_ONLY_TOOLS', 'tf',
         'noteTouchedSprites',
         'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', '__export',
         itsf + retryBlock + exportShim
@@ -164,7 +164,7 @@ function runHarness(script, onOverflow) {
         onOverflow || function() { return false; },
         false,
         false,
-        0, {}, 40, {},
+        {}, {},
         function(k, vars) { var s = T[k] || k; Object.keys(vars || {}).forEach(function(key) { s = s.split('{' + key + '}').join(vars[key]); }); return s; },
         function() {},
         clock.setTimeout, clock.setInterval, clock.clearTimeout, clock.clearInterval,

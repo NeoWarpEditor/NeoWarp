@@ -103,6 +103,11 @@ contextBridge.exposeInMainWorld('EditorPreload', {
       callback(data);
     });
   },
+  // NeoWarp AI：把当前工程的随机编号（工程文件内 NeoWarpAI 文件）上报给主进程，
+  // 由主进程同步给 AI 助手窗口并广播工程切换
+  reportNeoWarpAIProjectId: (id) => {
+    ipcRenderer.send('editor-neowarp-ai-project-id', id);
+  },
   sendProjectJSON: (data) => {
     ipcRenderer.send('project-json-response', data);
   },
@@ -178,6 +183,12 @@ contextBridge.exposeInMainWorld('EditorPreload', {
   // SOLO：主进程指令开始/停止把舞台画面转发给 SOLO 窗口
   onSoloStageStream: (callback) => {
     ipcRenderer.on('solo-stage-stream', (event, data) => {
+      callback(data);
+    });
+  },
+  // SOLO：舞台窗口打开/重新可见时，主进程请求立刻补一帧 + 重发覆盖层
+  onSoloStageRefresh: (callback) => {
+    ipcRenderer.on('solo-stage-refresh', (event, data) => {
       callback(data);
     });
   },

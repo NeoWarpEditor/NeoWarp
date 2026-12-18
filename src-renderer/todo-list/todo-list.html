@@ -4,6 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>待办清单</title>
+    <script>
+        // 首帧主题由主进程随 URL 给出（与窗口底色一致），在页面绘制任何内容之前生效，
+        // 深色模式下开窗不会先闪一下浅色；实际主题稍后由脚本向主进程确认
+        document.documentElement.setAttribute('data-theme',
+            new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light');
+    </script>
     <style>
         :root {
             --bg: #f2f2f7;
@@ -285,10 +291,25 @@
             gap: 8px;
         }
 
-        @keyframes itemIn {
-            from { opacity: 0; transform: translateY(-6px) scale(0.985); }
-            to { opacity: 1; transform: translateY(0) scale(1); }
+        /* 已完成项固定排在未完成项之后，带一个小标题 */
+        .done-list {
+            margin-top: 18px;
         }
+        .done-list:empty {
+            margin-top: 0;
+        }
+        .done-list::before {
+            content: attr(data-label);
+            padding: 0 4px;
+            font-size: 11.5px;
+            font-weight: 600;
+            letter-spacing: 0.3px;
+            color: var(--text-tertiary);
+        }
+        .done-list:empty::before {
+            content: none;
+        }
+
         @keyframes fadeIn {
             from { opacity: 0; }
             to { opacity: 1; }
@@ -314,11 +335,16 @@
             transition: box-shadow var(--transition), transform var(--transition), border-color var(--transition), background var(--transition), opacity var(--transition);
             box-shadow: var(--shadow);
             position: relative;
-            animation: itemIn 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+            /* 入场动画由脚本在条目创建时播放一次（见 createTodoItem），不写在这里：
+               条目之后在「未完成 / 已完成」之间移动、拖动排序时会被重新插入，
+               CSS 动画每次插入都会重播 */
         }
         .todo-item:hover {
             box-shadow: var(--shadow-lg);
             transform: translateY(-1px);
+        }
+        .todo-item:not(.completed) {
+            cursor: grab;
         }
         .todo-item.dragging {
             opacity: 0.5;
@@ -342,6 +368,14 @@
             justify-content: center;
             transition: border-color var(--transition), background var(--transition), transform var(--transition);
             position: relative;
+            appearance: none;
+            -webkit-appearance: none;
+            outline: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        /* 键盘（Tab）聚焦时的可见焦点环 */
+        .todo-checkbox:focus-visible {
+            box-shadow: 0 0 0 3.5px var(--accent-ring);
         }
         .todo-checkbox:hover {
             border-color: var(--accent);
@@ -363,8 +397,13 @@
             transform: rotate(45deg) translateY(-1px);
         }
 
-        .todo-text {
+        .todo-body {
             flex: 1;
+            min-width: 0;
+        }
+
+        .todo-text {
+            display: block;
             font-size: 14px;
             line-height: 1.5;
             color: var(--text);
@@ -379,7 +418,7 @@
         }
 
         .todo-edit-input {
-            flex: 1;
+            width: 100%;
             height: 32px;
             border: 1.5px solid var(--accent);
             border-radius: 8px;
@@ -399,9 +438,20 @@
             opacity: 0;
             transition: opacity var(--transition);
         }
-        .todo-item:hover .todo-actions,
-        .todo-item.editing .todo-actions {
+        .todo-item:hover .todo-actions {
             opacity: 1;
+        }
+        /* 编辑时操作按钮让位给输入框 */
+        .todo-item.editing .todo-actions {
+            display: none;
+        }
+        /* 拖动排序过程中：条目不再随指针悬停而抬起或浮出按钮，避免位置抖动 */
+        .todo-list.drag-active .todo-item {
+            box-shadow: var(--shadow);
+            transform: none;
+        }
+        .todo-list.drag-active .todo-actions {
+            opacity: 0;
         }
 
         .todo-action-btn {
@@ -477,13 +527,42 @@
             font-size: 13px;
             font-weight: 500;
             box-shadow: var(--shadow-lg);
-            z-index: 100;
+            /* 要盖在提醒对话框的遮罩之上：对话框内的校验提示也走这里 */
+            z-index: 1100;
             opacity: 0;
             transition: all 0.32s cubic-bezier(0.32, 0.72, 0, 1);
             pointer-events: none;
             white-space: nowrap;
             backdrop-filter: blur(10px);
             -webkit-backdrop-filter: blur(10px);
+        }
+        /* 带操作按钮（如「撤销」）的提示可以点击 */
+        .toast.has-action {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 5px 5px 5px 18px;
+            pointer-events: auto;
+        }
+        .toast-action {
+            display: none;
+            border: none;
+            border-radius: var(--radius-full);
+            background: rgba(255, 255, 255, 0.14);
+            color: #409cff;
+            padding: 5px 12px;
+            font-size: 13px;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            outline: none;
+            transition: background var(--transition);
+        }
+        .toast.has-action .toast-action {
+            display: inline-block;
+        }
+        .toast-action:hover {
+            background: rgba(255, 255, 255, 0.24);
         }
         [data-theme="dark"] .toast {
             background: rgba(44, 44, 46, 0.95);
@@ -721,6 +800,7 @@
         </div>
 
         <div class="todo-list" id="todoList"></div>
+        <div class="todo-list done-list" id="doneList" data-label="已完成"></div>
         <div class="empty-state" id="emptyState">
             <div class="empty-state-icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -736,7 +816,10 @@
         </div>
     </div>
 
-    <div class="toast" id="toast"></div>
+    <div class="toast" id="toast">
+        <span class="toast-msg" id="toastMsg"></span>
+        <button class="toast-action" id="toastActionBtn" type="button">撤销</button>
+    </div>
 
     <!-- 提醒设置对话框 -->
     <div class="reminder-dialog-overlay" id="reminderDialogOverlay">
@@ -763,23 +846,31 @@
     <script>
     (function() {
         var STORAGE_KEY = 'neowarp_todo_list';
+        var REMINDERS_KEY = 'neowarp_todo_reminders';
 
         var todos = [];
+        var reminders = {};
+        var itemEls = {};               // 待办 id -> 对应的列表节点，按 id 复用
         var editingId = null;
+        var pendingUndo = null;         // 最近一次删除的内容，等待撤销
+        var dragState = null;
         var theme = 'light';
         var toastTimer = null;
-        var reminders = {};
+        var toastAction = null;
         var currentReminderTodoId = null;
 
         var addInput = document.getElementById('addInput');
         var addBtn = document.getElementById('addBtn');
         var todoList = document.getElementById('todoList');
+        var doneList = document.getElementById('doneList');
         var emptyState = document.getElementById('emptyState');
         var clearBar = document.getElementById('clearBar');
         var clearDoneBtn = document.getElementById('clearDoneBtn');
         var totalCount = document.getElementById('totalCount');
         var doneCount = document.getElementById('doneCount');
         var toast = document.getElementById('toast');
+        var toastMsg = document.getElementById('toastMsg');
+        var toastActionBtn = document.getElementById('toastActionBtn');
         var mainContent = document.getElementById('mainContent');
         var progressFill = document.getElementById('progressFill');
 
@@ -835,34 +926,50 @@
 
         function formatReminderTime(reminderTime) {
             var d = new Date(reminderTime);
-            var month = d.getMonth() + 1;
-            var day = d.getDate();
-            var hours = d.getHours();
-            var minutes = d.getMinutes();
             var pad = function(n) { return n < 10 ? '0' + n : '' + n; };
-            return month + '/' + day + ' ' + pad(hours) + ':' + pad(minutes);
+            var timeStr = pad(d.getHours()) + ':' + pad(d.getMinutes());
+            var today = new Date();
+            today.setHours(0, 0, 0, 0);
+            var dayDiff = Math.round((d.getTime() - today.getTime()) / 86400000);
+            if (dayDiff === 0) return '今天 ' + timeStr;
+            if (dayDiff === 1) return '明天 ' + timeStr;
+            return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + timeStr;
         }
 
-        function getReminderIndicatorHTML(todoId) {
-            if (!reminders[todoId]) return '';
-            var timeStr = formatReminderTime(reminders[todoId].reminderTime);
-            return '<span class="reminder-indicator" title="提醒时间: ' + timeStr + '">' +
-                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-                '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>' +
-                '<path d="M13.73 21a2 2 0 0 1-3.46 0"></path>' +
-                '</svg>' +
-                timeStr +
-                '</span>';
+        // datetime-local 控件要求的 YYYY-MM-DDTHH:mm 格式
+        function toLocalInputValue(date) {
+            var pad = function(n) { return n < 10 ? '0' + n : '' + n; };
+            return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+                'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
         }
 
-        function showToast(msg) {
+        /**
+         * @param {string} msg
+         * @param {{label: string, run: Function}} [action] 提示条上可选的操作按钮（如「撤销」）。
+         *     新提示会顶替上一条，上一条里还没执行的操作随之作废。
+         */
+        function showToast(msg, action) {
             if (toastTimer) clearTimeout(toastTimer);
-            toast.textContent = msg;
+            pendingUndo = null;
+            toastMsg.textContent = msg;
+            toastAction = action || null;
+            toastActionBtn.textContent = toastAction ? toastAction.label : '';
+            toast.classList.toggle('has-action', !!toastAction);
             toast.classList.add('visible');
+            // 带操作按钮的提示停留久一些，留出反应时间
             toastTimer = setTimeout(function() {
-                toast.classList.remove('visible');
+                hideToast();
+                pendingUndo = null;
+            }, toastAction ? 5000 : 2000);
+        }
+
+        function hideToast() {
+            if (toastTimer) {
+                clearTimeout(toastTimer);
                 toastTimer = null;
-            }, 2000);
+            }
+            toast.classList.remove('visible');
+            toastAction = null;
         }
 
         function updateStats() {
@@ -870,101 +977,280 @@
             var done = 0;
             todos.forEach(function(t) { if (t.completed) done++; });
             doneCount.textContent = done;
+            doneList.setAttribute('data-label', '已完成 ' + done);
             emptyState.style.display = todos.length === 0 ? '' : 'none';
             clearBar.style.display = done > 0 ? '' : 'none';
             var percent = todos.length > 0 ? Math.round(done / todos.length * 100) : 0;
             progressFill.style.width = percent + '%';
         }
 
-        function renderTodos() {
-            todoList.innerHTML = '';
+        function findTodo(id) {
+            for (var i = 0; i < todos.length; i++) {
+                if (todos[i].id === id) return todos[i];
+            }
+            return null;
+        }
 
-            todos.forEach(function(todo) {
-                var isEditing = editingId === todo.id;
+        function activeTodos() {
+            return todos.filter(function(t) { return !t.completed; });
+        }
 
-                var item = document.createElement('div');
-                item.className = 'todo-item' + (todo.completed ? ' completed' : '') + (isEditing ? ' editing' : '');
-                item.setAttribute('data-id', todo.id);
+        function completedTodos() {
+            return todos.filter(function(t) { return !!t.completed; });
+        }
 
-                var checkbox = document.createElement('div');
-                checkbox.className = 'todo-checkbox' + (todo.completed ? ' checked' : '');
-                checkbox.addEventListener('click', function() {
-                    toggleTodo(todo.id);
-                });
+        var ICON_BELL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>';
+        var ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>';
+        var ICON_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"></path></svg>';
 
-                var textEl;
-                if (isEditing) {
-                    textEl = document.createElement('input');
-                    textEl.className = 'todo-edit-input';
-                    textEl.type = 'text';
-                    textEl.value = todo.text;
-                    textEl.maxLength = 200;
-                    textEl.addEventListener('keydown', function(e) {
-                        if (e.key === 'Enter') {
-                            finishEdit(todo.id, textEl.value.trim());
-                        } else if (e.key === 'Escape') {
-                            cancelEdit();
+        // 每个待办的节点只创建一次，之后由 syncTodoItem 按数据更新，
+        // 这样勾选、编辑、删除时其他条目不会重建，入场动画也不会重播
+        function createTodoItem(todo) {
+            var item = document.createElement('div');
+            item.className = 'todo-item';
+            item.setAttribute('data-id', todo.id);
+
+            // 用真正的按钮：键盘 Tab 可以聚焦，空格 / 回车即勾选
+            var checkbox = document.createElement('button');
+            checkbox.type = 'button';
+            checkbox.className = 'todo-checkbox';
+            checkbox.addEventListener('click', function() {
+                toggleTodo(todo.id);
+            });
+
+            var body = document.createElement('div');
+            body.className = 'todo-body';
+
+            var textView = document.createElement('span');
+            textView.className = 'todo-text';
+            textView.addEventListener('dblclick', function() {
+                startEdit(todo.id);
+            });
+            // 待办内容按纯文本写入，内容里的 <、& 等字符不会被当成 HTML 解析
+            var textNode = document.createTextNode('');
+            textView.appendChild(textNode);
+            body.appendChild(textView);
+
+            var actions = document.createElement('div');
+            actions.className = 'todo-actions';
+
+            var reminderBtn = createActionButton(ICON_BELL, '设置提醒', 'reminder-btn');
+            reminderBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                openReminderDialog(todo.id);
+            });
+
+            var editBtn = createActionButton(ICON_EDIT, '编辑');
+            editBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                startEdit(todo.id);
+            });
+
+            var deleteBtn = createActionButton(ICON_TRASH, '删除', 'delete-btn');
+            deleteBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                deleteTodo(todo.id);
+            });
+
+            actions.appendChild(reminderBtn);
+            actions.appendChild(editBtn);
+            actions.appendChild(deleteBtn);
+
+            item.addEventListener('dragstart', onDragStart);
+            item.addEventListener('dragend', onDragEnd);
+
+            item.appendChild(checkbox);
+            item.appendChild(body);
+            item.appendChild(actions);
+
+            item._refs = {
+                checkbox: checkbox,
+                body: body,
+                textView: textView,
+                textNode: textNode,
+                actions: actions,
+                reminderBtn: reminderBtn,
+                editInput: null,
+                indicator: null,
+                wasEditing: false
+            };
+            return item;
+        }
+
+        function createActionButton(iconHTML, title, extraClass) {
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'todo-action-btn' + (extraClass ? ' ' + extraClass : '');
+            button.title = title;
+            button.innerHTML = iconHTML;
+            return button;
+        }
+
+        // 提醒时间徽标（文字为最后一个子节点，按需更新）
+        function getIndicator(item) {
+            var indicator = item._refs.indicator;
+            if (!indicator) {
+                indicator = document.createElement('span');
+                indicator.className = 'reminder-indicator';
+                indicator.innerHTML = ICON_BELL;
+                indicator.appendChild(document.createTextNode(''));
+                item._refs.indicator = indicator;
+            }
+            return indicator;
+        }
+
+        function syncTodoItem(item, todo) {
+            var refs = item._refs;
+            var isEditing = editingId === todo.id;
+            var reminder = reminders[todo.id];
+
+            item.classList.toggle('completed', !!todo.completed);
+            item.classList.toggle('editing', isEditing);
+            item.draggable = !todo.completed;
+            refs.checkbox.classList.toggle('checked', !!todo.completed);
+            refs.checkbox.setAttribute('aria-pressed', todo.completed ? 'true' : 'false');
+            refs.checkbox.title = todo.completed ? '标记为未完成' : '标记为已完成';
+            refs.reminderBtn.classList.toggle('has-reminder', !!reminder);
+            refs.reminderBtn.title = reminder ? '修改提醒' : '设置提醒';
+
+            if (isEditing) {
+                if (!refs.editInput) {
+                    var input = document.createElement('input');
+                    input.className = 'todo-edit-input';
+                    input.type = 'text';
+                    input.maxLength = 200;
+                    input.addEventListener('keydown', function(e) {
+                        // 输入法组字过程中的回车是用来确认候选词的，不能当作提交
+                        if (e.key === 'Enter' && !e.isComposing) {
+                            e.preventDefault();
+                            commitEdit(todo.id, true);
                         }
                     });
-                    textEl.addEventListener('blur', function() {
-                        finishEdit(todo.id, textEl.value.trim());
+                    input.addEventListener('blur', function() {
+                        commitEdit(todo.id, false);
                     });
-                } else {
-                    textEl = document.createElement('span');
-                    textEl.className = 'todo-text';
-                    textEl.innerHTML = todo.text + getReminderIndicatorHTML(todo.id);
-                    textEl.title = formatTime(todo.createdAt);
-                    textEl.addEventListener('dblclick', function() {
-                        startEdit(todo.id);
-                    });
+                    refs.editInput = input;
                 }
+                // 只在进入编辑时填入内容，编辑过程中发生的重新渲染不会覆盖正在输入的文字
+                if (!refs.wasEditing) refs.editInput.value = todo.text;
+                if (!refs.editInput.parentNode) refs.body.appendChild(refs.editInput);
+                if (refs.textView.parentNode) refs.body.removeChild(refs.textView);
+            } else {
+                if (refs.editInput && refs.editInput.parentNode) refs.body.removeChild(refs.editInput);
+                if (!refs.textView.parentNode) refs.body.appendChild(refs.textView);
+                if (refs.textNode.nodeValue !== todo.text) refs.textNode.nodeValue = todo.text;
+                refs.textView.title = formatTime(todo.createdAt);
 
-                var actions = document.createElement('div');
-                actions.className = 'todo-actions';
-
-                if (!isEditing) {
-                    var reminderBtn = document.createElement('button');
-                    reminderBtn.className = 'todo-action-btn reminder-btn' + (reminders[todo.id] ? ' has-reminder' : '');
-                    reminderBtn.title = reminders[todo.id] ? '修改提醒' : '设置提醒';
-                    reminderBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>';
-                    reminderBtn.addEventListener('click', function(e) {
-                        e.stopPropagation();
-                        openReminderDialog(todo.id);
-                    });
-                    actions.appendChild(reminderBtn);
-
-                    var editBtn = document.createElement('button');
-                    editBtn.className = 'todo-action-btn';
-                    editBtn.title = '编辑';
-                    editBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>';
-                    editBtn.addEventListener('click', function(e) {
-                        e.stopPropagation();
-                        startEdit(todo.id);
-                    });
-                    actions.appendChild(editBtn);
-
-                    var deleteBtn = document.createElement('button');
-                    deleteBtn.className = 'todo-action-btn delete-btn';
-                    deleteBtn.title = '删除';
-                    deleteBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"></path></svg>';
-                    deleteBtn.addEventListener('click', function(e) {
-                        e.stopPropagation();
-                        deleteTodo(todo.id);
-                    });
-                    actions.appendChild(deleteBtn);
+                var indicator = getIndicator(item);
+                if (reminder) {
+                    var label = formatReminderTime(reminder.reminderTime);
+                    indicator.lastChild.nodeValue = label;
+                    indicator.title = '提醒时间: ' + label;
+                    if (!indicator.parentNode) refs.textView.appendChild(indicator);
+                } else if (indicator.parentNode) {
+                    indicator.parentNode.removeChild(indicator);
                 }
+            }
 
-                item.appendChild(checkbox);
-                item.appendChild(textEl);
-                item.appendChild(actions);
-                todoList.appendChild(item);
+            refs.wasEditing = isEditing;
+        }
 
-                if (isEditing) {
-                    setTimeout(function() { textEl.focus(); textEl.select(); }, 50);
+        // FLIP：先记下各条目当前的位置，布局变化后再把它们从原位置平滑移动到新位置。
+        // 勾选完成、删除、排序时，其余条目因此是滑动过去而不是瞬间跳动。
+        function capturePositions() {
+            // 以滚动容器的内容坐标为准，滚动位置变化不会干扰比较
+            var origin = mainContent.getBoundingClientRect().top - mainContent.scrollTop;
+            var tops = {};
+            var save = function(el) {
+                tops[el.getAttribute('data-id')] = el.getBoundingClientRect().top - origin;
+            };
+            Array.prototype.forEach.call(todoList.children, save);
+            Array.prototype.forEach.call(doneList.children, save);
+            return { origin: origin, tops: tops };
+        }
+
+        function playPositions(snapshot, skipEl) {
+            var origin = mainContent.getBoundingClientRect().top - mainContent.scrollTop;
+            var play = function(el) {
+                if (el === skipEl) return;
+                var oldTop = snapshot.tops[el.getAttribute('data-id')];
+                if (oldTop === undefined) return; // 新建的条目有自己的入场动画
+                var delta = oldTop - (el.getBoundingClientRect().top - origin);
+                if (Math.abs(delta) < 2) return;
+                el.animate(
+                    [{ transform: 'translateY(' + delta + 'px)' }, { transform: 'translateY(0)' }],
+                    { duration: 220, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }
+                );
+            };
+            Array.prototype.forEach.call(todoList.children, play);
+            Array.prototype.forEach.call(doneList.children, play);
+        }
+
+        function renderTodos() {
+            var snapshot = capturePositions();
+            var seen = {};
+            var entered = [];
+            // 未完成项排在前面，已完成项固定在后；各组内部保持 todos 里的先后顺序
+            var active = activeTodos();
+            var done = completedTodos();
+
+            active.concat(done).forEach(function(todo) {
+                seen[todo.id] = true;
+
+                var item = itemEls[todo.id];
+                if (!item) {
+                    item = createTodoItem(todo);
+                    itemEls[todo.id] = item;
+                    entered.push(item);
                 }
+                syncTodoItem(item, todo);
+            });
+
+            var toEl = function(todo) { return itemEls[todo.id]; };
+            arrangeChildren(todoList, active.map(toEl));
+            arrangeChildren(doneList, done.map(toEl));
+
+            // 已经不在数据里的条目（被删除）从界面上移除
+            Object.keys(itemEls).forEach(function(id) {
+                if (seen[id]) return;
+                if (itemEls[id].parentNode) itemEls[id].parentNode.removeChild(itemEls[id]);
+                delete itemEls[id];
             });
 
             updateStats();
+            // 新建的条目等就位之后再播入场动画
+            entered.forEach(playEntrance);
+            playPositions(snapshot);
+        }
+
+        // 把 container 里的条目排成 wanted 的顺序，只移动位置不对的条目。
+        // 重新插入节点会重置它的样式和动画，所以顺序正确的条目一律不动。
+        function arrangeChildren(container, wanted) {
+            var belongs = {};
+            wanted.forEach(function(el) { belongs[el.getAttribute('data-id')] = true; });
+            var cursor = container.firstChild;
+            wanted.forEach(function(el) {
+                // 不属于这一组的条目（稍后会被移到另一组或移除）不算数
+                while (cursor && !belongs[cursor.getAttribute('data-id')]) {
+                    cursor = cursor.nextSibling;
+                }
+                if (cursor === el) {
+                    cursor = el.nextSibling;
+                    return;
+                }
+                container.insertBefore(el, cursor);
+                cursor = el.nextSibling;
+            });
+        }
+
+        function playEntrance(item) {
+            item.animate(
+                [
+                    { opacity: 0, transform: 'translateY(-6px) scale(0.985)' },
+                    { opacity: 1, transform: 'translateY(0) scale(1)' }
+                ],
+                { duration: 280, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }
+            );
         }
 
         function addTodo() {
@@ -982,23 +1268,27 @@
             });
 
             saveTodos();
-            renderTodos();
             addInput.value = '';
+            updateAddButton();
+            renderTodos();
+            // 新待办排在最前面：列表被滚动过的话回到顶部，让它出现在眼前
+            mainContent.scrollTop = 0;
             addInput.focus();
         }
 
+        // 输入框为空时「添加」按钮置灰
+        function updateAddButton() {
+            addBtn.disabled = addInput.value.trim() === '';
+        }
+
         function toggleTodo(id) {
-            var todo = null;
-            for (var i = 0; i < todos.length; i++) {
-                if (todos[i].id === id) { todo = todos[i]; break; }
-            }
+            var todo = findTodo(id);
             if (!todo) return;
             todo.completed = !todo.completed;
             if (todo.completed) {
                 todo.completedAt = new Date().toISOString();
-                if (reminders[id]) {
-                    cancelReminder(id);
-                }
+                // 已完成的待办不再需要提醒
+                forgetReminder(id);
             } else {
                 delete todo.completedAt;
             }
@@ -1007,75 +1297,232 @@
         }
 
         function startEdit(id) {
+            if (editingId === id) return;
             editingId = id;
             renderTodos();
+            var input = itemEls[id] && itemEls[id]._refs.editInput;
+            if (input) {
+                input.focus();
+                input.select();
+            }
         }
 
-        function finishEdit(id, newText) {
-            if (editingId === id && !newText) {
+        /**
+         * 保存编辑。失焦和回车都会走到这里；已经提交或取消过就不再处理——
+         * 例如按 Esc 取消后输入框被移除，随之而来的失焦事件不能把内容又存回去。
+         * @param {string} id
+         * @param {boolean} returnFocus 保存后把焦点交还给添加框（键盘操作时不中断输入）
+         */
+        function commitEdit(id, returnFocus) {
+            if (editingId !== id) return;
+
+            var todo = findTodo(id);
+            var item = itemEls[id];
+            var newText = item && item._refs.editInput ? item._refs.editInput.value.trim() : '';
+            editingId = null;
+
+            if (todo && !newText) {
+                // 清空内容等同于删除
                 deleteTodo(id);
                 return;
             }
-            var todo = null;
-            for (var i = 0; i < todos.length; i++) {
-                if (todos[i].id === id) { todo = todos[i]; break; }
-            }
-            if (todo && newText) {
+            if (todo && newText !== todo.text) {
                 todo.text = newText;
                 saveTodos();
+                // 通知里显示的是待办内容，内容改了要让主进程拿到新的
+                if (reminders[id] && window.TodoListPreload) {
+                    window.TodoListPreload.setReminder(id, todo.text, reminders[id].reminderTime);
+                }
             }
-            editingId = null;
             renderTodos();
+            if (returnFocus) addInput.focus();
         }
 
         function cancelEdit() {
+            if (!editingId) return;
             editingId = null;
             renderTodos();
+            addInput.focus();
         }
 
         function deleteTodo(id) {
-            todos = todos.filter(function(t) { return t.id !== id; });
+            var todo = findTodo(id);
+            if (!todo) return;
+
+            // 记下它原来的位置和提醒，撤销时原样放回
+            var index = todos.indexOf(todo);
+            var entry = {
+                todo: todo,
+                prevId: index > 0 ? todos[index - 1].id : null,
+                nextId: index + 1 < todos.length ? todos[index + 1].id : null,
+                reminder: reminders[id] || null
+            };
+            todos.splice(index, 1);
             if (editingId === id) editingId = null;
-            if (reminders[id]) {
-                cancelReminder(id);
-            }
+            forgetReminder(id);
+
             saveTodos();
             renderTodos();
-            showToast('已删除');
+            showToast('已删除', { label: '撤销', run: undoDelete });
+            pendingUndo = [entry];
         }
 
         function clearCompleted() {
-            var doneCount = 0;
-            todos.forEach(function(t) {
-                if (t.completed) {
-                    doneCount++;
-                    if (reminders[t.id]) {
-                        cancelReminder(t.id);
-                    }
-                }
+            var entries = [];
+            todos.forEach(function(todo, index) {
+                if (!todo.completed) return;
+                entries.push({
+                    todo: todo,
+                    prevId: index > 0 ? todos[index - 1].id : null,
+                    nextId: index + 1 < todos.length ? todos[index + 1].id : null,
+                    reminder: reminders[todo.id] || null
+                });
             });
-            if (doneCount === 0) return;
+            if (entries.length === 0) return;
+
             todos = todos.filter(function(t) { return !t.completed; });
+            entries.forEach(function(entry) {
+                forgetReminder(entry.todo.id);
+            });
+
             saveTodos();
             renderTodos();
-            showToast('已清除 ' + doneCount + ' 项已完成待办');
+            showToast('已清除 ' + entries.length + ' 项已完成待办', { label: '撤销', run: undoDelete });
+            pendingUndo = entries;
         }
 
-        // 提醒相关函数
+        function indexOfTodo(id) {
+            for (var i = 0; i < todos.length; i++) {
+                if (todos[i].id === id) return i;
+            }
+            return -1;
+        }
+
+        // 撤销删除：按原来的先后顺序逐条放回。优先放回原来前一项的后面；
+        // 前一项也已被删除（或期间新增过待办）时，改为放在原来后一项的前面
+        function undoDelete() {
+            var entries = pendingUndo;
+            pendingUndo = null;
+            if (!entries) return;
+
+            entries.forEach(function(entry) {
+                if (entry.prevId === null) {
+                    // 原来就排在最前面的，仍然放回最前面
+                    todos.unshift(entry.todo);
+                } else {
+                    var index = indexOfTodo(entry.prevId);
+                    if (index !== -1) {
+                        todos.splice(index + 1, 0, entry.todo);
+                    } else {
+                        index = entry.nextId ? indexOfTodo(entry.nextId) : -1;
+                        if (index !== -1) {
+                            todos.splice(index, 0, entry.todo);
+                        } else {
+                            todos.push(entry.todo);
+                        }
+                    }
+                }
+                if (entry.reminder) reminders[entry.todo.id] = entry.reminder;
+            });
+
+            saveTodos();
+            renderTodos();
+            // 重新登记恢复出来的提醒（已过期的会被清理掉）
+            restoreReminders();
+            showToast('已撤销');
+        }
+
+        // ---------- 拖拽排序（未完成的待办可以拖动调整先后顺序） ----------
+        function onDragStart(e) {
+            var item = e.currentTarget;
+            if (editingId === item.getAttribute('data-id')) {
+                e.preventDefault();
+                return;
+            }
+            dragState = { item: item };
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', item.getAttribute('data-id'));
+            todoList.classList.add('drag-active');
+            // 自动滚动需要即时响应，拖动期间关掉平滑滚动
+            mainContent.style.scrollBehavior = 'auto';
+            // 等浏览器截取完拖影再弱化原条目，拖影才不会跟着变半透明
+            requestAnimationFrame(function() {
+                if (dragState) item.classList.add('dragging');
+            });
+        }
+
+        function onDragOver(e) {
+            if (!dragState) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+
+            // 拖到列表上下边缘附近时自动滚动
+            var rect = mainContent.getBoundingClientRect();
+            var margin = 56;
+            if (e.clientY < rect.top + margin) {
+                mainContent.scrollTop -= 12;
+            } else if (e.clientY > rect.bottom - margin) {
+                mainContent.scrollTop += 12;
+            }
+
+            // 拖动项放到「第一个中点位于指针下方的其他条目」之前；没有这样的条目就放到末尾。
+            // 这样指针移过某个条目的中线时才会交换位置，不会在边界上来回跳动。
+            var dragged = dragState.item;
+            var anchor = null;
+            var children = todoList.children;
+            for (var i = 0; i < children.length; i++) {
+                var el = children[i];
+                if (el === dragged) continue;
+                var r = el.getBoundingClientRect();
+                if (e.clientY < r.top + r.height / 2) {
+                    anchor = el;
+                    break;
+                }
+            }
+            moveItem(dragged, anchor);
+        }
+
+        function moveItem(item, anchor) {
+            if (anchor === item) anchor = item.nextSibling;
+            if (item.nextSibling === anchor) return; // 已经在目标位置
+
+            var snapshot = capturePositions();
+            todoList.insertBefore(item, anchor);
+            // 被挤开的条目平滑滑到新位置；拖动项自身保持缩放样式，不做位移动画
+            playPositions(snapshot, item);
+        }
+
+        function onDrop(e) {
+            if (!dragState) return;
+            e.preventDefault();
+            // 按界面上的顺序回写数据；已完成项始终排在数组末尾
+            var ordered = [];
+            Array.prototype.forEach.call(todoList.children, function(el) {
+                var todo = findTodo(el.getAttribute('data-id'));
+                if (todo) ordered.push(todo);
+            });
+            todos = ordered.concat(completedTodos());
+            saveTodos();
+        }
+
+        function onDragEnd() {
+            if (!dragState) return;
+            dragState.item.classList.remove('dragging');
+            todoList.classList.remove('drag-active');
+            mainContent.style.scrollBehavior = '';
+            dragState = null;
+            // 放置成功时界面顺序与数据一致，这里不会有变化；中途取消时把条目放回原位
+            renderTodos();
+        }
+
+        // ---------- 提醒 ----------
         function openReminderDialog(todoId) {
             currentReminderTodoId = todoId;
             var hasReminder = !!reminders[todoId];
 
             reminderRemoveBtn.style.display = hasReminder ? '' : 'none';
-
-            if (hasReminder) {
-                var reminderTime = reminders[todoId].reminderTime;
-                var date = new Date(reminderTime);
-                var pad = function(n) { return n < 10 ? '0' + n : '' + n; };
-                reminderCustomTime.value = date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
-            } else {
-                reminderCustomTime.value = '';
-            }
+            reminderCustomTime.value = hasReminder ? toLocalInputValue(new Date(reminders[todoId].reminderTime)) : '';
+            selectPreset(null);
 
             reminderDialogOverlay.classList.add('visible');
         }
@@ -1085,11 +1532,16 @@
             currentReminderTodoId = null;
         }
 
-        function setReminder(todoId, reminderTime) {
-            var todo = null;
-            for (var i = 0; i < todos.length; i++) {
-                if (todos[i].id === todoId) { todo = todos[i]; break; }
-            }
+        function selectPreset(button) {
+            var buttons = reminderPresetGroup.querySelectorAll('.reminder-preset-btn');
+            Array.prototype.forEach.call(buttons, function(btn) {
+                btn.classList.toggle('selected', btn === button);
+            });
+        }
+
+        // 登记提醒：写入本地存储，并交给主进程安排定时（不弹提示）
+        function applyReminder(todoId, reminderTime) {
+            var todo = findTodo(todoId);
             if (!todo) return;
 
             reminders[todoId] = { reminderTime: reminderTime };
@@ -1098,31 +1550,33 @@
             if (window.TodoListPreload) {
                 window.TodoListPreload.setReminder(todoId, todo.text, reminderTime);
             }
-
-            renderTodos();
-            showToast('已设置提醒');
         }
 
-        function cancelReminder(todoId) {
+        // 清除提醒：本地存储和主进程里的定时器一并清掉
+        function forgetReminder(todoId) {
+            if (!reminders[todoId]) return;
             delete reminders[todoId];
             saveReminders();
 
             if (window.TodoListPreload) {
                 window.TodoListPreload.cancelReminder(todoId);
             }
+        }
 
+        function removeReminder(todoId) {
+            forgetReminder(todoId);
             renderTodos();
         }
 
         function saveReminders() {
             try {
-                localStorage.setItem('neowarp_todo_reminders', JSON.stringify(reminders));
+                localStorage.setItem(REMINDERS_KEY, JSON.stringify(reminders));
             } catch(e) {}
         }
 
         function loadReminders() {
             try {
-                var raw = localStorage.getItem('neowarp_todo_reminders');
+                var raw = localStorage.getItem(REMINDERS_KEY);
                 if (raw) {
                     reminders = JSON.parse(raw);
                     if (typeof reminders !== 'object' || reminders === null) reminders = {};
@@ -1132,75 +1586,104 @@
             }
         }
 
+        // 把本地保存的提醒重新交给主进程（打开窗口、撤销删除之后调用）。
+        // 同一待办在主进程只会保留一个定时器；待办已删除、已完成或时间已过的提醒
+        // 直接清理，不再补发通知——否则过期的提醒每次打开窗口都会再弹一次。
         function restoreReminders() {
             if (!window.TodoListPreload) return;
 
-            for (var todoId in reminders) {
-                var todo = null;
-                for (var i = 0; i < todos.length; i++) {
-                    if (todos[i].id === todoId) { todo = todos[i]; break; }
+            var now = Date.now();
+            var changed = false;
+            Object.keys(reminders).forEach(function(todoId) {
+                var todo = findTodo(todoId);
+                var entry = reminders[todoId];
+                if (!todo || todo.completed || !entry || !(new Date(entry.reminderTime).getTime() > now)) {
+                    delete reminders[todoId];
+                    changed = true;
+                    return;
                 }
-                if (todo) {
-                    window.TodoListPreload.setReminder(todoId, todo.text, reminders[todoId].reminderTime);
-                }
-            }
+                window.TodoListPreload.setReminder(todoId, todo.text, entry.reminderTime);
+            });
+            if (changed) saveReminders();
+        }
 
+        function listenReminderTriggered() {
+            if (!window.TodoListPreload) return;
             window.TodoListPreload.onReminderTriggered(function(data) {
-                var todoId = data.todoId;
-                delete reminders[todoId];
-                saveReminders();
+                forgetReminder(data.todoId);
                 renderTodos();
             });
         }
 
         function applyTheme(t) {
-            theme = t;
+            theme = t === 'dark' ? 'dark' : 'light';
             document.documentElement.setAttribute('data-theme', theme);
         }
 
         function initTheme() {
-            if (window.TodoListPreload) {
-                window.TodoListPreload.getTheme().then(function(t) {
-                    applyTheme(t);
-                });
-                window.TodoListPreload.onThemeChanged(function(data) {
-                    applyTheme(data.theme || 'light');
-                });
-            }
+            if (!window.TodoListPreload) return;
+            // 首帧之后以编辑器窗口的实际主题为准
+            window.TodoListPreload.getTheme().then(applyTheme);
+            window.TodoListPreload.onThemeChanged(function(data) {
+                applyTheme(data.theme || theme);
+            });
         }
 
         loadTodos();
         loadReminders();
 
+        // 首帧主题由主进程随 URL 给出，不必等异步询问的结果，深色模式下开窗不会先闪一下浅色
+        applyTheme(new URLSearchParams(location.search).get('theme'));
+        updateAddButton();
+
         addBtn.addEventListener('click', addTodo);
+        addInput.addEventListener('input', updateAddButton);
         addInput.addEventListener('keydown', function(e) {
-            if (e.key === 'Enter') {
+            // 输入法组字过程中的回车是用来确认候选词的，不能当作提交
+            if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
                 addTodo();
             }
         });
         clearDoneBtn.addEventListener('click', clearCompleted);
 
+        toastActionBtn.addEventListener('click', function() {
+            var action = toastAction;
+            if (!action) return;
+            hideToast();
+            action.run();
+        });
+
+        // 拖拽排序：事件统一挂在滚动容器上，指针位于列表空白处时也能响应
+        mainContent.addEventListener('dragover', onDragOver);
+        mainContent.addEventListener('drop', onDrop);
+
+        // 主进程不拦截 Esc，按键交给页面按当前状态处理：
+        // 编辑中 → 取消编辑；提醒对话框打开 → 关闭对话框；其余情况 → 关闭窗口
         document.addEventListener('keydown', function(e) {
-            if (e.key === 'Escape') {
-                if (editingId) {
-                    cancelEdit();
-                    e.preventDefault();
-                } else if (reminderDialogOverlay.classList.contains('visible')) {
-                    closeReminderDialog();
-                    e.preventDefault();
-                }
+            // 输入法组字过程中的 Esc 是用来取消候选词的
+            if (e.key !== 'Escape' || e.isComposing) return;
+            if (editingId) {
+                cancelEdit();
+            } else if (reminderDialogOverlay.classList.contains('visible')) {
+                closeReminderDialog();
+            } else if (window.TodoListPreload) {
+                window.TodoListPreload.closeWindow();
             }
         });
 
         // 提醒对话框事件
         reminderPresetGroup.addEventListener('click', function(e) {
-            if (e.target.classList.contains('reminder-preset-btn')) {
-                var minutes = parseInt(e.target.getAttribute('data-minutes'));
-                var now = new Date();
-                var targetTime = new Date(now.getTime() + minutes * 60000);
-                var pad = function(n) { return n < 10 ? '0' + n : '' + n; };
-                reminderCustomTime.value = targetTime.getFullYear() + '-' + pad(targetTime.getMonth() + 1) + '-' + pad(targetTime.getDate()) + 'T' + pad(targetTime.getHours()) + ':' + pad(targetTime.getMinutes());
-            }
+            var button = e.target.closest('.reminder-preset-btn');
+            if (!button) return;
+            var minutes = parseInt(button.getAttribute('data-minutes'), 10);
+            reminderCustomTime.value = toLocalInputValue(new Date(Date.now() + minutes * 60000));
+            selectPreset(button);
+        });
+
+        // 手动修改时间后，预设按钮不再处于选中状态
+        reminderCustomTime.addEventListener('input', function() {
+            selectPreset(null);
         });
 
         reminderCancelBtn.addEventListener('click', function() {
@@ -1208,24 +1691,31 @@
         });
 
         reminderRemoveBtn.addEventListener('click', function() {
-            if (currentReminderTodoId && reminders[currentReminderTodoId]) {
-                cancelReminder(currentReminderTodoId);
-                closeReminderDialog();
-                showToast('已取消提醒');
-            }
+            if (!currentReminderTodoId || !reminders[currentReminderTodoId]) return;
+            removeReminder(currentReminderTodoId);
+            closeReminderDialog();
+            showToast('已取消提醒');
         });
 
         reminderConfirmBtn.addEventListener('click', function() {
             if (!currentReminderTodoId) return;
 
             var reminderTime = reminderCustomTime.value;
-            if (!reminderTime) {
+            var targetTime = new Date(reminderTime).getTime();
+            if (!reminderTime || isNaN(targetTime)) {
                 showToast('请选择提醒时间');
                 return;
             }
+            // 过去的时间无法安排提醒，也不应该当场弹一条通知
+            if (targetTime <= Date.now()) {
+                showToast('提醒时间需要晚于当前时间');
+                return;
+            }
 
-            setReminder(currentReminderTodoId, reminderTime);
+            applyReminder(currentReminderTodoId, reminderTime);
             closeReminderDialog();
+            renderTodos();
+            showToast('已设置提醒');
         });
 
         reminderDialogOverlay.addEventListener('click', function(e) {
@@ -1235,6 +1725,7 @@
         });
 
         initTheme();
+        listenReminderTriggered();
         renderTodos();
         restoreReminders();
 

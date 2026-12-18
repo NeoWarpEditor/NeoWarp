@@ -1,12 +1,16 @@
 const path = require('path');
-const {app, dialog, shell} = require('electron');
+const {app, dialog, shell, nativeTheme} = require('electron');
 const AbstractWindow = require('./abstract');
 const {APP_NAME} = require('../brand');
 const HandoffServer = require('../handoff-server');
 const {getEffectiveTheme} = require('../effective-theme');
 const {getLocale} = require('../l10n');
+const settings = require('../settings');
 
 const SAVE_DIR_NAME = 'NeoWarp Handoff';
+// 与 handoff.html 里的 --bg 保持一致
+const LIGHT_BACKGROUND = '#f5f5f7';
+const DARK_BACKGROUND = '#1c1c1e';
 
 /**
  * 多设备协同「接续」窗口：展示二维码，并承担接收确认 / 收发状态展示。
@@ -88,14 +92,28 @@ class HandoffWindow extends AbstractWindow {
       return error ? {success: false, error} : {success: true};
     });
 
-    this.ipc.handle('handoff-get-theme', () => getEffectiveTheme());
+    this.ipc.handle('handoff-get-theme', async () => {
+      const theme = await getEffectiveTheme();
+      // 实际主题与首帧的推测不同时，窗口底色跟着页面一起切换
+      if (!this.window.isDestroyed()) {
+        this.window.setBackgroundColor(theme === 'dark' ? DARK_BACKGROUND : LIGHT_BACKGROUND);
+      }
+      return theme;
+    });
 
     this.ipc.handle('handoff-close', () => {
       this.window.close();
       return {success: true};
     });
 
-    this.loadURL('tw-handoff://./handoff.html');
+    // 模式 / 语言 / 主题初值随 URL 带给页面，首帧就显示正确的内容和配色。
+    // 发送方向要先保存项目，可能等很久，这期间页面不能显示成「接收」或英文界面
+    const query = new URLSearchParams({
+      mode: this.mode,
+      locale: getLocale() || 'en',
+      theme: HandoffWindow.guessTheme()
+    });
+    this.loadURL(`tw-handoff://./handoff.html?${query}`);
     this.show();
   }
 
@@ -466,7 +484,19 @@ class HandoffWindow extends AbstractWindow {
   }
 
   getBackgroundColor () {
-    return '#f5f5f7';
+    return HandoffWindow.guessTheme() === 'dark' ? DARK_BACKGROUND : LIGHT_BACKGROUND;
+  }
+
+  /**
+   * 页面首帧用的主题：固定主题直接取设置，跟随系统时取系统外观。
+   * 编辑器自身的主题只能异步询问，页面拿到 handoff-get-theme 的结果后会再校正。
+   * @returns {'light'|'dark'}
+   */
+  static guessTheme () {
+    if (settings.uiTheme === 'light' || settings.uiTheme === 'dark') {
+      return settings.uiTheme;
+    }
+    return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
   }
 
   /**

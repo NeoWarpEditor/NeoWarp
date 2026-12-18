@@ -2,6 +2,9 @@ const {contextBridge, ipcRenderer} = require('electron');
 
 contextBridge.exposeInMainWorld('AIAssistantPreload', {
   getProjectCode: () => ipcRenderer.invoke('get-project-code'),
+  // NeoWarp AI：当前工程的随机编号（写在工程文件的 NeoWarpAI 文件里），
+  // 聊天记录按该编号分项目保存
+  getProjectId: () => ipcRenderer.invoke('ai-get-project-id'),
   applyProject: (projectJSON, sessionId) => ipcRenderer.invoke('apply-project', projectJSON, sessionId),
   applySprite: (spriteJSON, targetId, sessionId) => ipcRenderer.invoke('apply-sprite', spriteJSON, targetId, sessionId),
   getSpriteLibrary: () => ipcRenderer.invoke('get-sprite-library'),
@@ -49,6 +52,10 @@ contextBridge.exposeInMainWorld('AIAssistantPreload', {
   },
   onLocaleChanged: (callback) => {
     ipcRenderer.on('ai-locale-changed', (event, data) => callback(data));
+  },
+  // 编辑器里切换工程（打开别的工程 / 新建工程 / 首次分配编号）时推送新的工程编号
+  onProjectIdChanged: (callback) => {
+    ipcRenderer.on('ai-project-id-changed', (event, data) => callback(data));
   },
   removeThemeListener: () => {
     ipcRenderer.removeAllListeners('ai-theme-changed');

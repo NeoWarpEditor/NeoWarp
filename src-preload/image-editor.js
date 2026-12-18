@@ -11,6 +11,14 @@ contextBridge.exposeInMainWorld('ImageEditorPreload', {
   onProjectsChanged: (callback) => {
     ipcRenderer.on('image-editor-projects-changed', () => callback());
   },
+  // 未保存修改：自动保存 / 读取恢复数据 / 清理恢复文件，以及主进程发起的关闭确认
+  autosaveSave: (payload) => ipcRenderer.invoke('image-editor-autosave-save', payload),
+  autosaveLoad: () => ipcRenderer.invoke('image-editor-autosave-load'),
+  autosaveClear: () => ipcRenderer.invoke('image-editor-autosave-clear'),
+  confirmClose: () => ipcRenderer.send('image-editor-confirm-close'),
+  onRequestClose: (callback) => {
+    ipcRenderer.on('image-editor-request-close', () => callback());
+  },
   // 统一的 AI 模型配置存储（与 AI 助手、SOLO、扩展编辑器共用）
   getAiModelConfigs: () => ipcRenderer.invoke('ai-get-model-configs'),
   // 在图片编辑器内切换当前使用的模型（activeId），并写回统一存储

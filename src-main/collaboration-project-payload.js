@@ -4,13 +4,18 @@ const zlib = require('zlib');
 const {isProjectSnapshot} = require('./collaboration-project-policy');
 
 // 协作消息里的工程数据有两种形态：
-//   1. {format: 'sb3', data: <base64>}  —— 带资源的完整存档（正常路径）
-//   2. 裸工程 JSON                        —— 旧版/降级路径
+//   1. {format: 'sb3', data: <base64>}  —— 带资源的完整存档（资产变化的
+//      慢路径，以及加入房间时的整包同步）
+//   2. {format: 'json', data: <工程 JSON 文本或对象>} —— 纯工程快照（普通
+//      编辑的快路径：不打包、不压缩、不 base64，对端按 md5 从已同步的
+//      资产缓存解析，主进程也无需解 zip 即可做语义权限检查）
+//   3. 裸工程 JSON                        —— 旧版/降级路径
 // 服务端必须在广播之前把它解成 project.json，才能做语义权限检查。这里用
 // Node 内置的 zlib 读 zip 中心目录，只解压 project.json，避免把整个
 // （可能几十 MB 的）资源包展开，也不引入主进程运行时依赖。
 
 const SB3_FORMAT = 'sb3';
+const JSON_FORMAT = 'json';
 const MAX_PROJECT_JSON_BYTES = 32 * 1024 * 1024;
 const MAX_PAYLOAD_TEXT_LENGTH = 96 * 1024 * 1024;
 
@@ -161,6 +166,22 @@ const decodeProjectPayload = payload => {
     const buffer = decodeBase64Strict(value.data);
     if (!buffer) return fail('sb3 数据不是有效的 base64');
     return extractProjectJSONFromZip(buffer);
+  }
+
+  // 快路径：纯 JSON 快照（data 为文本或已解好的对象），服务端做语义
+  // 权限检查无需解 zip。未带 format 的裸工程对象仍走下面的旧路径。
+  if (value.format === JSON_FORMAT) {
+    let project = value.data;
+    if (typeof project === 'string') {
+      if (project.length > MAX_PAYLOAD_TEXT_LENGTH) return fail('项目数据过大');
+      try {
+        project = JSON.parse(project);
+      } catch (e) {
+        return fail('项目数据不是有效的 JSON');
+      }
+    }
+    if (!isProjectSnapshot(project)) return fail('缺少有效的工程结构');
+    return {projectJSON: project};
   }
 
   if (!isProjectSnapshot(value)) return fail('缺少有效的工程结构');

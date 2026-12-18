@@ -6,10 +6,8 @@ const http = require('http');
 const crypto = require('crypto');
 
 // 认证为 PBKDF2 挑战-响应：密码不出本机，proof 绑定服务端一次性 nonce。
-// ws:// 没有传输层加密，因此这不是 PAKE——录下握手的人仍可按 PBKDF2
-// 成本离线猜测弱口令。真正要保护的是房间密码本身的强度。
-const AUTH_MIN_ITERATIONS = 10000;
-const AUTH_MAX_ITERATIONS = 1000000;
+// 握手完成后的每条会话消息会附带基于派生会话密钥的 HMAC，阻止中间人注入。
+// ws:// 没有传输层加密，录下握手的人仍可离线猜测弱口令，因此仍需强密码。
 const AUTH_HEX_SALT = /^[0-9a-f]{32}$/i;
 const AUTH_HEX_NONCE = /^[0-9a-f]{64}$/i;
 const AUTH_HEX_PROOF = /^[0-9a-f]{64}$/i;
@@ -19,7 +17,10 @@ function computeAuthProof (password, challenge) {
   const saltHex = typeof challenge.salt === 'string' ? challenge.salt : '';
   const iterations = challenge.iterations;
   if (!AUTH_HEX_NONCE.test(nonceHex) || !AUTH_HEX_SALT.test(saltHex)) return null;
-  if (!Number.isInteger(iterations) || iterations < AUTH_MIN_ITERATIONS || iterations > AUTH_MAX_ITERATIONS) return null;
+  // 不接受服务端任意下发的 KDF 参数与协议版本：固定为当前版本的值，避免恶意
+  // 主机用低迭代弱化离线爆破，或用超高迭代卡住客户端主进程。
+  if (challenge.version !== CollaborationServer.AUTH_PROTOCOL_VERSION) return null;
+  if (iterations !== CollaborationServer.AUTH_KDF_ITERATIONS) return null;
 
   const key = crypto.pbkdf2Sync(
     String(password == null ? '' : password),
@@ -43,6 +44,27 @@ function verifyServerProof (authState, serverProof) {
   const expected = crypto.createHmac('sha256', authState.key).update(authState.nonce).update(':server').digest();
   const given = Buffer.from(serverProof, 'hex');
   return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
+// 优先常见私网段并过滤虚拟网卡，选出一个用于展示和绑定的局域网 IPv4。
+// 服务端只绑定该地址，而不是监听所有网卡（避免公网/VPN 网卡意外暴露端口）。
+function getPreferredLocalIPv4 () {
+  const interfaces = os.networkInterfaces();
+  const preferred = [];
+  const others = [];
+  for (const name of Object.keys(interfaces)) {
+    for (const iface of interfaces[name] || []) {
+      if (iface.family !== 'IPv4' || iface.internal) continue;
+      if (/^(?:VMware|VirtualBox|Hyper-V|vEthernet|docker|br-|veth)/i.test(name)) {
+        others.push(iface.address);
+      } else if (/^(?:192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(iface.address)) {
+        preferred.push(iface.address);
+      } else {
+        others.push(iface.address);
+      }
+    }
+  }
+  return preferred[0] || others[0] || '127.0.0.1';
 }
 
 // Scan the local /24 subnets for collaboration hosts on the given port.
@@ -159,6 +181,8 @@ class CollaborationWindow extends AbstractWindow {
     this.ws = null;
     this.joinUsername = null;
     this.joinPermissions = null;
+    this.joinSessionKey = null;
+    this.localIP = '';
     this.hostNickname = '主机';
     this.hostAvatar = '🏠';
     this.forceClose = false;
@@ -192,15 +216,8 @@ class CollaborationWindow extends AbstractWindow {
     this.ipc.handle('collab-get-theme', () => this.requestEditorTheme());
 
     this.ipc.handle('collab-get-local-ip', () => {
-      const interfaces = os.networkInterfaces();
-      for (const name of Object.keys(interfaces)) {
-        for (const iface of interfaces[name]) {
-          if (iface.family === 'IPv4' && !iface.internal) {
-            return iface.address;
-          }
-        }
-      }
-      return '127.0.0.1';
+      this.localIP = getPreferredLocalIPv4();
+      return this.localIP;
     });
 
     this.ipc.handle('collab-discover-sessions', async (event, { port }) => {
@@ -215,12 +232,15 @@ class CollaborationWindow extends AbstractWindow {
     this.ipc.handle('collab-start-host', async (event, { password, port, permissions, nickname, avatar }) => {
       this.hostNickname = (nickname && String(nickname).trim()) || '主机';
       this.hostAvatar = (avatar && String(avatar)) || '🏠';
+      // 只绑定展示给用户的那个局域网地址，不再监听所有网卡
+      if (!this.localIP) this.localIP = getPreferredLocalIPv4();
       this.server = new CollaborationServer({
         password,
         port,
         permissions,
         hostName: this.hostNickname,
-        hostAvatar: this.hostAvatar
+        hostAvatar: this.hostAvatar,
+        host: this.localIP
       });
 
       this.server.onClientJoin = (username, avatar) => {
@@ -339,7 +359,9 @@ class CollaborationWindow extends AbstractWindow {
         }
 
         let resolved = false;
+        let authenticated = false;
         let authState = null;
+        let sessionKey = null;
 
         const timeout = setTimeout(() => {
           if (!resolved) {
@@ -351,53 +373,66 @@ class CollaborationWindow extends AbstractWindow {
         }, 10000);
 
         ws.addEventListener('open', () => {
-          // 只发送身份信息，密码在收到 challenge 后才参与运算。
-          ws.send(JSON.stringify({
-            type: 'auth-init',
-            nickname: this.joinNickname,
-            avatar: this.joinAvatar
-          }));
+          // 只发送身份信息与协议版本，密码在收到 challenge 后才参与运算。
+          try {
+            ws.send(JSON.stringify({
+              type: 'auth-init',
+              version: CollaborationServer.AUTH_PROTOCOL_VERSION,
+              nickname: this.joinNickname,
+              avatar: this.joinAvatar
+            }));
+          } catch (e) {
+            // ignore
+          }
         });
 
         ws.addEventListener('message', (event) => {
-          let message;
           try {
-            const data = event.data;
-            message = JSON.parse(typeof data === 'string' ? data : data.toString());
-          } catch (e) {
-            return;
-          }
-
-          if (message.type === 'auth-challenge') {
-            if (resolved) return;
-            authState = computeAuthProof(password, message);
-            if (!authState) {
-              resolved = true;
-              clearTimeout(timeout);
-              try { ws.close(); } catch (e) {}
-              this.sendToCollabWindow('collab-join-connected', { success: false, error: '认证协议不兼容，请升级 NeoWarp' });
-              resolve({ success: false, error: '认证协议不兼容' });
+            let message;
+            try {
+              const data = event.data;
+              message = JSON.parse(typeof data === 'string' ? data : data.toString());
+            } catch (e) {
               return;
             }
-            ws.send(JSON.stringify({
-              type: 'auth',
-              proof: authState.proof
-            }));
-            return;
-          }
+            if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+              return;
+            }
 
-          if (message.type === 'auth-result') {
-            if (!resolved) {
+            if (message.type === 'auth-challenge') {
+              if (resolved || authenticated || authState) return;
+              authState = computeAuthProof(password, message);
+              if (!authState) {
+                resolved = true;
+                clearTimeout(timeout);
+                try { ws.close(); } catch (e) {}
+                this.sendToCollabWindow('collab-join-connected', { success: false, error: '认证协议不兼容，请升级 NeoWarp' });
+                resolve({ success: false, error: '认证协议不兼容' });
+                return;
+              }
+              sessionKey = CollaborationServer.deriveSessionKey(authState.key, authState.nonce);
+              ws.send(JSON.stringify({
+                type: 'auth',
+                proof: authState.proof
+              }));
+              return;
+            }
+
+            if (message.type === 'auth-result') {
+              if (resolved) return;
               resolved = true;
               clearTimeout(timeout);
               if (message.success) {
-                if (!verifyServerProof(authState, message.serverProof)) {
+                // 必须同时具备本轮会话密钥且服务端证明校验通过，才算认证完成
+                if (!sessionKey || !verifyServerProof(authState, message.serverProof)) {
                   try { ws.close(); } catch (e) {}
                   this.sendToCollabWindow('collab-join-connected', { success: false, error: '房间身份校验失败，请确认网络环境' });
                   resolve({ success: false, error: '房间身份校验失败' });
                   return;
                 }
+                authenticated = true;
                 this.ws = ws;
+                this.joinSessionKey = sessionKey;
                 this.joinUsername = message.username;
                 this.joinAvatar = message.avatar || this.joinAvatar;
                 this.joinPermissions = message.permissions || null;
@@ -428,6 +463,7 @@ class CollaborationWindow extends AbstractWindow {
                   if (this.ws === ws) {
                     this.stopJoinHeartbeat();
                     this.ws = null;
+                    this.joinSessionKey = null;
                     this.sendToCollabWindow('collab-collaboration-ended', { reason: 'connection-lost' });
                     this.sendToEditor('collaboration-state-changed', {
                       isCollaborating: false,
@@ -438,73 +474,89 @@ class CollaborationWindow extends AbstractWindow {
                 });
                 resolve({ success: true });
               } else {
+                // 认证失败：立即断开连接，不再处理该连接上的任何后续消息
+                authenticated = false;
+                sessionKey = null;
+                try { ws.close(); } catch (e) {}
                 this.sendToCollabWindow('collab-join-connected', {
                   success: false,
                   error: message.error || '认证失败'
                 });
                 resolve({ success: false, error: message.error });
               }
+              return;
             }
-            return;
-          }
 
-          if (message.type === 'chat') {
-            this.sendToCollabWindow('collab-chat-message', message);
-            return;
-          }
+            // 认证完成前（以及认证失败后）丢弃一切非认证消息：
+            // 防止伪造/中间人服务器在不知道密码时推送 project-update 覆盖工程。
+            if (!authenticated) return;
+            // 握手后的每条消息都必须带有有效的会话密钥 MAC
+            if (!CollaborationServer.verifyMessage(sessionKey, message)) return;
 
-          if (message.type === 'project-update') {
-            // Forward project data to editor renderer to load into VM
-            this.sendToEditor('collab-project-update', { project: message.project, from: message.from });
-            return;
-          }
+            if (message.type === 'chat') {
+              this.sendToCollabWindow('collab-chat-message', message);
+              return;
+            }
 
-          if (message.type === 'project-update-rejected') {
-            // 主机（服务端）按语义权限拒绝了本机刚才发出的工程更新
-            this.sendToCollabWindow('collab-permission-denied', {
-              scope: 'self',
-              message: message.message || '项目更新被主机拒绝'
-            });
-            return;
-          }
+            if (message.type === 'project-update') {
+              // Forward project data to editor renderer to load into VM
+              this.sendToEditor('collab-project-update', { project: message.project, from: message.from });
+              return;
+            }
 
-          if (message.type === 'pong') {
-            this.lastPongTime = Date.now();
-            return;
-          }
+            if (message.type === 'project-update-rejected') {
+              // 主机（服务端）按语义权限拒绝了本机刚才发出的工程更新
+              this.sendToCollabWindow('collab-permission-denied', {
+                scope: 'self',
+                message: message.message || '项目更新被主机拒绝'
+              });
+              return;
+            }
 
-          if (message.type === 'member-joined') {
-            this.sendToCollabWindow('collab-member-joined', message);
-            this.sendToEditor('collaboration-state-changed', {
-              isCollaborating: true,
-              role: 'participant',
-              onlineCount: message.onlineCount,
-              permissions: this.joinPermissions
-            });
-            return;
-          }
+            if (message.type === 'pong') {
+              this.lastPongTime = Date.now();
+              return;
+            }
 
-          if (message.type === 'member-left') {
-            this.sendToCollabWindow('collab-member-left', message);
-            this.sendToEditor('collaboration-state-changed', {
-              isCollaborating: true,
-              role: 'participant',
-              onlineCount: message.onlineCount,
-              permissions: this.joinPermissions
-            });
-            return;
-          }
+            if (message.type === 'member-joined') {
+              this.sendToCollabWindow('collab-member-joined', message);
+              this.sendToEditor('collaboration-state-changed', {
+                isCollaborating: true,
+                role: 'participant',
+                onlineCount: message.onlineCount,
+                permissions: this.joinPermissions
+              });
+              return;
+            }
 
-          if (message.type === 'collaboration-ended') {
-            this.stopJoinHeartbeat();
-            this.sendToCollabWindow('collab-collaboration-ended', { reason: message.reason });
-            this.sendToEditor('collaboration-state-changed', {
-              isCollaborating: false,
-              role: null,
-              onlineCount: 0
-            });
-            this.ws = null;
-            return;
+            if (message.type === 'member-left') {
+              this.sendToCollabWindow('collab-member-left', message);
+              this.sendToEditor('collaboration-state-changed', {
+                isCollaborating: true,
+                role: 'participant',
+                onlineCount: message.onlineCount,
+                permissions: this.joinPermissions
+              });
+              return;
+            }
+
+            if (message.type === 'collaboration-ended') {
+              authenticated = false;
+              sessionKey = null;
+              this.stopJoinHeartbeat();
+              this.sendToCollabWindow('collab-collaboration-ended', { reason: message.reason });
+              this.sendToEditor('collaboration-state-changed', {
+                isCollaborating: false,
+                role: null,
+                onlineCount: 0
+              });
+              this.ws = null;
+              this.joinSessionKey = null;
+              return;
+            }
+          } catch (error) {
+            // 恶意房间发来的畸形消息只能被忽略，不能冒泡成主进程未捕获异常
+            console.error('[collaboration] failed to handle join message:', error);
           }
         });
 
@@ -534,6 +586,7 @@ class CollaborationWindow extends AbstractWindow {
         try { this.ws.close(); } catch (e) {}
         this.ws = null;
       }
+      this.joinSessionKey = null;
       this.sendToEditor('collaboration-state-changed', {
         isCollaborating: false,
         role: null,
@@ -561,11 +614,7 @@ class CollaborationWindow extends AbstractWindow {
         // Show in host's own renderer (isSelf: true)
         this.sendToCollabWindow('collab-chat-message', { ...chatData, isSelf: true });
       } else if (this.mode === 'join' && this.ws) {
-        try {
-          this.ws.send(JSON.stringify({ type: 'chat', text: String(text || '') }));
-        } catch (e) {
-          // ignore
-        }
+        this.sendSignedToHost({ type: 'chat', text: String(text || '') });
       }
     });
 
@@ -593,11 +642,18 @@ class CollaborationWindow extends AbstractWindow {
   // Called by EditorWindow when a participant's editor broadcasts its project
   handleProjectUpdateFromEditor (project) {
     if (this.mode === 'join' && this.ws) {
-      try {
-        this.ws.send(JSON.stringify({ type: 'project-update', project }));
-      } catch (e) {
-        // ignore
-      }
+      this.sendSignedToHost({ type: 'project-update', project });
+    }
+  }
+
+  // 加入端发往主机的所有会话消息都必须带会话密钥 MAC
+  sendSignedToHost (message) {
+    if (!this.ws || !this.joinSessionKey) return false;
+    try {
+      this.ws.send(CollaborationServer.signMessage(this.joinSessionKey, message));
+      return true;
+    } catch (e) {
+      return false;
     }
   }
 
@@ -616,11 +672,7 @@ class CollaborationWindow extends AbstractWindow {
         try { this.ws.close(); } catch (e) {}
         return;
       }
-      try {
-        this.ws.send(JSON.stringify({ type: 'ping' }));
-      } catch (e) {
-        // ignore
-      }
+      this.sendSignedToHost({ type: 'ping' });
     }, 25000);
   }
 
@@ -646,6 +698,7 @@ class CollaborationWindow extends AbstractWindow {
     if (this.ws) {
       try { this.ws.close(); } catch (e) {}
       this.ws = null;
+      this.joinSessionKey = null;
       this.sendToEditor('collaboration-state-changed', {
         isCollaborating: false,
         role: null,

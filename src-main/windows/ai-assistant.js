@@ -379,6 +379,9 @@ class AIAssistantWindow extends AbstractWindow {
     super();
 
     this.editorWindow = editorWindow;
+    // SoloWindow 在构造函数里置为 true：SOLO 与 NeoWarp AI 共用页面，
+    // 但按工程编号分项目保存聊天记录只针对 NeoWarp AI
+    this.isSoloWindow = false;
 
     this.window.on('page-title-updated', event => {
       event.preventDefault();
@@ -433,7 +436,9 @@ class AIAssistantWindow extends AbstractWindow {
               resolve({
                 projectJSON: data.projectJSON || null,
                 extensionBlocks: data.extensionBlocks || '',
-                snapshot: data.snapshot || null
+                snapshot: data.snapshot || null,
+                // NeoWarp AI：当前工程编号（编辑器在 ensureProjectId 时按需生成）
+                projectId: data.projectId || null
               });
             } else {
               resolve(null);
@@ -442,13 +447,47 @@ class AIAssistantWindow extends AbstractWindow {
         };
         ipcMain.on('project-json-response', handler);
         // needJson: false：页面不再读取整份工程 JSON，编辑器跳过体积大、耗时久的序列化
-        this.editorWindow.window.webContents.send('request-project-json', { requestId, needJson: false });
+        // ensureProjectId：NeoWarp AI 首次使用某个工程时让编辑器分配随机编号并写进工程文件
+        this.editorWindow.window.webContents.send('request-project-json', {
+          requestId,
+          needJson: false,
+          ensureProjectId: !this.isSoloWindow
+        });
         // 快照的生成很快，超时只是兜底
         setTimeout(() => {
           ipcMain.removeListener('project-json-response', handler);
           resolve(null);
         }, 30000);
       });
+    });
+
+    // NeoWarp AI：查询当前工程编号（只读，不分配）。页面初始化时用它决定加载哪个项目的聊天记录。
+    this.ipc.handle('ai-get-project-id', async () => {
+      if (!this.editorWindow || this.editorWindow.window.isDestroyed()) {
+        return null;
+      }
+      if (this.editorWindow.aiListenersReady !== true) {
+        await Promise.race([
+          this.editorWindow.aiListenersReadyPromise,
+          new Promise(resolve => setTimeout(resolve, 25000))
+        ]);
+        if (!this.editorWindow || this.editorWindow.window.isDestroyed()) {
+          return null;
+        }
+      }
+      if (this.editorWindow.projectLoadComplete !== true) {
+        await Promise.race([
+          this.editorWindow.projectLoadedPromise,
+          new Promise(resolve => setTimeout(resolve, 60000))
+        ]);
+        if (!this.editorWindow || this.editorWindow.window.isDestroyed()) {
+          return null;
+        }
+      }
+      if (this.editorWindow.projectLoadFailed) {
+        return null;
+      }
+      return this.editorWindow.neowarpAIProjectId || null;
     });
 
     this.ipc.handle('apply-project', async (event, projectJSON, sessionId) => {

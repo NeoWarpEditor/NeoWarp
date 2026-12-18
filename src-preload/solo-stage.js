@@ -21,6 +21,10 @@ contextBridge.exposeInMainWorld('SoloStagePreload', {
   onOverlays: (callback) => {
     overlaysCallback = callback;
   },
+  // 上报舞台显示区（画面部分）的设备像素尺寸：编辑器据此决定出图分辨率
+  sendStageAreaSize: (size) => {
+    ipcRenderer.send('solo-stage-window-size', size);
+  },
   sendControl: (action) => {
     ipcRenderer.send('solo-stage-window-control', action);
   },

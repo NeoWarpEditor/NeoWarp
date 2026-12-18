@@ -1889,7 +1889,7 @@
             width: 100%;
             margin: 0;
         }
-        .process-group-body > .reasoning-box,
+        .process-step > .reasoning-box,
         .process-group-body > .tool-row,
         .process-group-body > .question-card {
             max-width: 100%;
@@ -1998,8 +1998,9 @@
             max-height: none;
         }
 
-        /* 组内的思考框：细色条 + 可折叠，标题右侧预览最新一句 */
-        .process-group-body > .reasoning-box {
+        /* 步骤块里的思考框：细色条 + 可折叠，标题右侧预览最新一句 */
+        .reasoning-box[hidden] { display: none; }
+        .process-step > .reasoning-box {
             background: var(--surface);
             border: 0.5px solid var(--border);
             border-left: 2.5px solid #f59e0b;
@@ -2008,13 +2009,13 @@
             color: var(--text-secondary);
             padding: 7px 12px;
         }
-        .process-group-body > .reasoning-box .reasoning-box-header {
+        .process-step > .reasoning-box .reasoning-box-header {
             margin-bottom: 0;
             font-size: 12px;
             letter-spacing: -0.1px;
         }
-        .process-group-body > .reasoning-box:not(.collapsed) .reasoning-box-header { margin-bottom: 6px; }
-        .process-group-body > .reasoning-box .reasoning-content {
+        .process-step > .reasoning-box:not(.collapsed) .reasoning-box-header { margin-bottom: 6px; }
+        .process-step > .reasoning-box .reasoning-content {
             color: var(--text-secondary);
             max-height: 320px;
             overflow: auto;
@@ -3034,8 +3035,8 @@
         }
         .input-wrapper textarea::placeholder { color: var(--text-tertiary); }
 
-        /* ── 思考强度拖动轴：分段圆角条，从左到右颜色逐段加深；
-              最高档在段内叠加水波光带，canvas 粒子流铺满整条轴 ── */
+        /* ── 思考强度拖动轴：常态是一条渐变胶囊（绿→青→蓝）；
+              最高档压暗渐变，露出粒子层，亮波与流光从左向右流动 ── */
         .thinking-control {
             width: 100%;
             display: flex;
@@ -3078,13 +3079,13 @@
             background: var(--surface-tertiary);
         }
         /* 滑块本体移植自 WorkBuddy「思考模式滑块」：
-           常态是一条渐变胶囊（绿→青→蓝），最高档渐变换淡，
-           露出 32 列 × 3 行的圆角分段网格，按列错开做水波涟漪与流光扫过 */
+           常态是一条渐变胶囊（绿→青→蓝）；最高档在胶囊上叠一层粒子 */
         .thinking-slider {
             --track-height: 30px;
             --thumb-size: 24px;
             --thumb-inset: 3px;
             --thumb-x: 0px;
+            --wave-period: 3.2s;
             position: relative;
             isolation: isolate;
             width: 100%;
@@ -3123,107 +3124,95 @@
                 inset 0 -8px 18px rgba(0, 40, 90, 0.12);
             transition: opacity 320ms ease, filter 320ms ease;
         }
-        /* 分段网格：每格颜色由 JS 沿渐变采样，越靠右越深 */
-        .thinking-segs {
+        /* 最高档的粒子层：渐变胶囊压暗作底，上面浮着一层会发光的圆点。
+           圆点的位置由 JS 撒点，一道亮波从左向右扫过，经过的圆点会变大变亮；
+           另有几道流光顺着轨道滑过去 */
+        .thinking-gradient::after {
+            content: "";
             position: absolute;
             inset: 0;
-            display: grid;
-            grid-template-columns: repeat(32, minmax(0, 8px));
-            grid-auto-rows: 5px;
-            justify-content: space-between;
-            align-content: space-between;
-            padding: 5px 8px;
+            border-radius: inherit;
+            background: rgba(5, 10, 24, 0.68);
             opacity: 0;
-            transform: scale(0.985);
-            transition: opacity 220ms ease, transform 360ms cubic-bezier(0.2, 0.8, 0.2, 1);
+            transition: opacity 320ms ease;
         }
-        .thinking-seg {
-            position: relative;
-            width: 8px;
-            height: 5px;
-            overflow: hidden;
-            border-radius: 2px;
+        .thinking-particles {
+            position: absolute;
+            inset: 0;
             opacity: 0;
-            background: var(--segment-color);
-            box-shadow:
-                inset 0 1px 1px rgba(255, 255, 255, 0.22),
-                inset 0 -2px 4px rgba(0, 32, 80, 0.12);
-            transform: scale(0.35);
+            transition: opacity 220ms ease;
+            pointer-events: none;
+        }
+        .thinking-particle {
+            position: absolute;
+            left: var(--particle-x);
+            top: var(--particle-y);
+            width: var(--particle-size);
+            height: var(--particle-size);
+            margin: calc(var(--particle-size) / -2) 0 0 calc(var(--particle-size) / -2);
+            border-radius: 50%;
+            /* 中心发白、边缘取渐变上的颜色，外面一圈同色光晕 */
+            background: radial-gradient(circle, rgba(255, 255, 255, 0.92) 0 24%, var(--particle-color) 64%);
+            box-shadow: 0 0 6px 1px var(--particle-glow);
+            opacity: 0;
+            transform: scale(0.3);
             transition:
                 transform 380ms cubic-bezier(0.2, 0.9, 0.2, 1),
                 opacity 220ms ease;
-            transition-delay: var(--segment-delay);
         }
-        .thinking-seg::before {
+        .thinking-spark {
+            position: absolute;
+            left: 0;
+            top: var(--spark-y);
+            width: 100%;
+            height: 2px;
+            opacity: 0;
+        }
+        .thinking-spark::before {
             content: "";
             position: absolute;
-            left: 50%;
-            top: 50%;
-            width: 6px;
-            height: 6px;
-            border: 1px solid rgba(255, 255, 255, 0.62);
-            border-radius: 50%;
-            opacity: 0;
-            box-shadow:
-                0 0 0 2px rgba(255, 255, 255, 0.12),
-                0 0 0 4px rgba(255, 255, 255, 0.06);
-            transform: translate(-50%, -50%) scale(0.25);
+            right: 0;
+            top: 0;
+            width: var(--spark-len);
+            height: 100%;
+            border-radius: 999px;
+            /* 尾部透明、头部略亮，外面一圈淡光：像一颗划过去的流星 */
+            background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.5) 70%, rgba(255, 255, 255, 0.9));
+            box-shadow: 0 0 4px rgba(255, 255, 255, 0.4);
         }
-        .thinking-seg::after {
-            content: "";
-            position: absolute;
-            inset: -30% -90%;
-            background: linear-gradient(
-                110deg,
-                transparent 35%,
-                rgba(255, 255, 255, 0.22) 49%,
-                transparent 63%
-            );
-            transform: translateX(-45%);
-            opacity: 0;
-        }
-        .thinking-slider.is-max .thinking-gradient {
-            opacity: 0;
-            filter: blur(3px);
-        }
-        .thinking-slider.is-max .thinking-segs {
+        .thinking-slider.is-max .thinking-gradient::after { opacity: 1; }
+        .thinking-slider.is-max .thinking-particles { opacity: 1; }
+        /* 三段动画各管一件事：亮波管"变大并顺势右移"，闪烁管明暗，入场管从零放大。
+           入场排在最后，它结束之前由它决定大小 */
+        .thinking-slider.is-max .thinking-particle {
             opacity: 1;
             transform: scale(1);
+            animation:
+                thinkingParticleWave var(--wave-period) ease-in-out infinite var(--wave-delay) backwards,
+                thinkingParticleTwinkle var(--twinkle-period) ease-in-out infinite alternate var(--twinkle-delay),
+                thinkingParticleIn 460ms cubic-bezier(0.2, 0.9, 0.2, 1) var(--in-delay) backwards;
         }
-        .thinking-slider.is-max .thinking-seg {
-            opacity: 1;
-            transform: scaleY(1);
+        .thinking-slider.is-max .thinking-spark {
+            animation: thinkingSpark var(--spark-speed) linear infinite var(--spark-delay);
         }
-        .thinking-slider.is-max .thinking-seg::before {
-            animation: thinkingWaterRipple 2.7s ease-out infinite;
-            animation-delay: var(--wave-delay);
+        @keyframes thinkingParticleWave {
+            0%, 24%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+            8% { transform: translate3d(var(--particle-drift), 0, 0) scale(1.75); }
         }
-        .thinking-slider.is-max .thinking-seg::after {
-            animation: thinkingWaterSheen 3.4s ease-in-out infinite;
-            animation-delay: var(--wave-delay);
+        @keyframes thinkingParticleTwinkle {
+            from { opacity: 0.56; }
+            to { opacity: 1; }
         }
-        @keyframes thinkingWaterRipple {
-            0% {
-                opacity: 0;
-                transform: translate(-50%, -50%) scale(0.25);
-            }
-            18% { opacity: 0.7; }
-            75% { opacity: 0.14; }
-            100% {
-                opacity: 0;
-                transform: translate(-50%, -50%) scale(4.6);
-            }
+        @keyframes thinkingParticleIn {
+            from { transform: scale(0); }
+            to { transform: scale(1); }
         }
-        @keyframes thinkingWaterSheen {
-            0%, 18% {
-                opacity: 0;
-                transform: translateX(-45%);
-            }
-            42% { opacity: 0.7; }
-            72%, 100% {
-                opacity: 0;
-                transform: translateX(45%);
-            }
+        /* 流光是一条与轨道等宽的透明长条，亮点在它的右端。长条从完全在左外滑到完全在右外，
+           亮点正好从轨道左端走到右端 */
+        @keyframes thinkingSpark {
+            0% { transform: translateX(-100%); opacity: 0; }
+            10%, 86% { opacity: var(--spark-alpha); }
+            100% { transform: translateX(8%); opacity: 0; }
         }
         .thinking-thumb {
             position: absolute;
@@ -3246,18 +3235,15 @@
         }
         @media (prefers-reduced-motion: reduce) {
             .thinking-gradient,
-            .thinking-segs,
-            .thinking-seg,
+            .thinking-particles,
+            .thinking-particle,
             .thinking-thumb {
                 transition-duration: 1ms;
             }
-            .thinking-slider.is-max .thinking-seg::before,
-            .thinking-slider.is-max .thinking-seg::after {
+            /* 减少动态效果时粒子静止显示：不波动，也没有流光 */
+            .thinking-slider.is-max .thinking-particle,
+            .thinking-slider.is-max .thinking-spark {
                 animation: none;
-            }
-            .thinking-slider.is-max .thinking-seg::before {
-                opacity: 0.18;
-                transform: translate(-50%, -50%) scale(2.2);
             }
         }
 
@@ -6335,7 +6321,7 @@
                         </svg>
                     </div>
                     <!-- 模型选择小窗：顶部当前渠道（点进渠道列表），中间该渠道的模型
-                         （带搜索），底部思考强度拖动轴（最高档有粒子与水波） -->
+                         （带搜索），底部思考强度拖动轴（最高档显示粒子层） -->
                     <div class="model-dropdown" id="modelDropdown" style="display:none;">
                         <div class="model-picker-view" id="modelPickerModelsView">
                             <button type="button" class="model-channel-row" id="modelChannelRow">
@@ -6372,7 +6358,7 @@
                                      aria-label="思考强度" aria-valuemin="0" aria-valuemax="3" aria-valuenow="1" aria-valuetext="中">
                                     <div class="thinking-track" aria-hidden="true">
                                         <div class="thinking-gradient"></div>
-                                        <div class="thinking-segs" id="thinkingSegs"></div>
+                                        <div class="thinking-particles" id="thinkingParticles"></div>
                                     </div>
                                     <div class="thinking-thumb" id="thinkingThumb" aria-hidden="true"></div>
                                 </div>
@@ -7369,6 +7355,51 @@
         {
             type: 'function',
             function: {
+                name: 'get_stage_all_screenshot',
+                description: 'Capture a screenshot of the current Scratch stage together with the on-stage overlays that get_stage_screenshot cannot see: variable readouts (normal, large and slider modes), list monitors, and the ask-and-wait question input box. Returns a base64-encoded PNG image. Use it to see the stage the way the user sees it: check where variable/list display boxes sit, verify a large readout or slider, read list monitors visually, or check whether a question prompt is showing. For multimodal models the image is automatically added to the conversation; otherwise the result is a text description with the image data.',
+                parameters: { type: 'object', properties: {}, required: [] }
+            }
+        },
+        {
+            type: 'function',
+            function: {
+                name: 'set_monitor_position',
+                description: 'Move the on-stage display box (monitor) of a variable or list to a position on the stage. Variables and lists are positioned independently by name, so a list box can be placed without affecting variable boxes. x and y are in stage pixels measured from the top-left corner of the stage (the default stage is 480x360, so x=5, y=5 is the top-left corner). The position is saved with the project and is clamped to the stage bounds. If the monitor was hidden it is shown.',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        name: { type: 'string', description: 'Name of the variable or list whose display box to move' },
+                        sprite_name: { type: 'string', description: 'Sprite that owns the variable or list. Omit for global (Stage) scope.' },
+                        is_list: { type: 'boolean', description: 'Optional. true = treat name as a list, false = treat as a variable. Omit to auto-detect.' },
+                        x: { type: 'number', description: 'Horizontal position of the display box in stage pixels from the left edge (0 to stage width)' },
+                        y: { type: 'number', description: 'Vertical position of the display box in stage pixels from the top edge (0 to stage height)' }
+                    },
+                    required: ['name', 'x', 'y']
+                }
+            }
+        },
+        {
+            type: 'function',
+            function: {
+                name: 'set_variable_monitor_mode',
+                description: 'Change how a variable is displayed on the stage: "default" = normal readout (label + value box), "large" = big value readout, "slider" = label + value box + draggable slider. Use "large" for numbers the user should read from afar and "slider" for values the user should be able to adjust. The variable monitor is shown if it was hidden. In slider mode you can optionally set the slider range with slider_min, slider_max and is_discrete (defaults: 0 to 100, step 1). List monitors cannot use these modes.',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        variable_name: { type: 'string', description: 'Name of the variable' },
+                        sprite_name: { type: 'string', description: 'Sprite that owns the variable. Omit for global (Stage) scope.' },
+                        mode: { type: 'string', enum: ['default', 'large', 'slider'], description: 'Display mode: default (normal readout), large (big readout), or slider' },
+                        slider_min: { type: 'number', description: 'Slider mode only: minimum slider value (default 0)' },
+                        slider_max: { type: 'number', description: 'Slider mode only: maximum slider value (default 100)' },
+                        is_discrete: { type: 'boolean', description: 'Slider mode only: true = whole-number steps (default), false = continuous steps' }
+                    },
+                    required: ['variable_name', 'mode']
+                }
+            }
+        },
+        {
+            type: 'function',
+            function: {
                 name: 'duplicate_sprite',
                 description: 'Duplicate an existing sprite with all its costumes, sounds, scripts, and variables. The new sprite will have the same properties as the original but with a new name.',
                 parameters: {
@@ -7504,7 +7535,7 @@
     var thinkingSlider = $('thinkingSlider');
     var thinkingThumb = $('thinkingThumb');
     var thinkingValue = $('thinkingValue');
-    var thinkingSegs = $('thinkingSegs');
+    var thinkingParticles = $('thinkingParticles');
     var modelPickerModelsView = $('modelPickerModelsView');
     var modelPickerChannelView = $('modelPickerChannelView');
     var modelChannelRow = $('modelChannelRow');
@@ -7574,6 +7605,16 @@
     var conversations = [];
     var activeConversationId = null;
     var nextConversationId = 1;
+    // NeoWarp AI：当前工程的随机编号（来自工程文件里的 NeoWarpAI 文件）。
+    // SOLO 与手机远程端不使用：SOLO 沿用原来的全局记录，远程端只镜像桌面推来的会话。
+    var activeProjectId = null;
+    // 升级前遗留的全局聊天记录：项目还没有编号时先读入内存，等工程拿到编号后再归入它
+    var legacyConversationsPending = false;
+    // 生成期间工程被切换：等本回合结束再切换，避免正在写的会话落到别的工程
+    var pendingProjectIdChange;
+    var pendingProjectIdTimer = 0;
+    var projectIdEventReceived = false;
+    var conversationsInitialized = false;
 
     var activeTodoCard = null;
     var activeTodoStepBody = null;
@@ -7587,6 +7628,7 @@
     // 当前回合的过程分组：工具调用/推理/待办卡片都进这里，回合结束后整体折叠
     var activeProcessGroup = null;
     var activeProcessBody = null;
+    var activeStepBody = null;
 
     var currentLocale = 'en';
     var i18nStrings = {};
@@ -7617,7 +7659,7 @@
             soloLoadErrorTitle: 'The project file could not be loaded: {error}. Pick another project file.',
             soloSaveLoadFailed: 'The project file could not be loaded, so it was not saved',
             soloSaveBeforeSwitch: 'The current project has changes that could not be saved. Save it before sending messages',
-            toolLoopLimit: 'The AI kept calling tools without finishing, so this turn was stopped after {n} rounds. Send another message to continue.',
+
             opsShowDetails: 'Show details',
             opsDryRun: 'Preview only, nothing was changed',
             opsAppliedCount: '{n} applied',
@@ -7686,6 +7728,7 @@
             thinking: 'Thinking...',
             reasoning: 'Reasoning',
             skillCall: 'Skill Call',
+            thinkingFold: 'Thinking',
             // 运行中的状态条（AI 每一步在做什么）
             processWorking: 'Working',
             processThinking: 'Thinking',
@@ -7963,7 +8006,7 @@
             soloLoadErrorTitle: '工程文件加载失败：{error}。请重新选择工程文件。',
             soloSaveLoadFailed: '工程文件加载失败，没有保存',
             soloSaveBeforeSwitch: '当前工程有未能保存的修改，请先保存再发消息',
-            toolLoopLimit: 'AI 一直调用工具而没有给出结论，本轮已在 {n} 次后停止。可以再发一条消息继续。',
+
             opsShowDetails: '查看详情',
             opsDryRun: '仅预览，没有改动工程',
             opsAppliedCount: '{n} 项已应用',
@@ -8032,6 +8075,7 @@
             thinking: '思考中...',
             reasoning: '推理过程',
             skillCall: '工具调用',
+            thinkingFold: '思考过程',
             // 运行中的状态条（AI 每一步在做什么）
             processWorking: '正在处理',
             processThinking: '思考中',
@@ -8509,10 +8553,15 @@
         } else {
             try { loadConfigs(); } catch(e) { console.error('loadConfigs error:', e); }
             try { loadUsage(); } catch(e) { console.error('loadUsage error:', e); }
-            try { loadConversations(); } catch(e) { console.error('loadConversations error:', e); }
-            // 会话里的撤销计数是持久化的，改动日志却随编辑器进程存亡；启动时重新核实
-            try { refreshUndoStatus(); } catch(e) { console.error('refreshUndoStatus error:', e); }
             try { setupDisclaimer(); } catch(e) { console.error('setupDisclaimer error:', e); }
+            if (IS_SOLO) {
+                // SOLO 与 NeoWarp AI 共用页面，但按工程编号分项目存储只作用于 NeoWarp AI
+                try { loadConversations(); } catch(e) { console.error('loadConversations error:', e); }
+                // 会话里的撤销计数是持久化的，改动日志却随编辑器进程存亡；启动时重新核实
+                try { refreshUndoStatus(); } catch(e) { console.error('refreshUndoStatus error:', e); }
+            } else {
+                try { initNeoWarpAIConversations(); } catch(e) { console.error('initNeoWarpAIConversations error:', e); }
+            }
         }
         try { autoResize(); } catch(e) { console.error('autoResize error:', e); }
         try { setupSidebarEvents(); } catch(e) { console.error('setupSidebarEvents error:', e); }
@@ -8527,6 +8576,40 @@
         if (IS_SOLO) {
             try { initSolo(); } catch(e) { console.error('initSolo error:', e); }
         }
+    }
+
+    // NeoWarp AI：先向编辑器查询当前工程的随机编号，再按编号载入该项目的聊天记录。
+    // 拿到编号前先放一个内存里的空会话占位，避免启动瞬间发送键/当前会话为空。
+    function initNeoWarpAIConversations() {
+        conversations = [];
+        activeConversationId = null;
+        nextConversationId = 1;
+        createNewConversation();
+        var preload = window.AIAssistantPreload;
+        if (!preload || typeof preload.getProjectId !== 'function') {
+            conversationsInitialized = true;
+            try { loadConversations(); } catch(e) { console.error('loadConversations error:', e); }
+            try { refreshUndoStatus(); } catch(e) { console.error('refreshUndoStatus error:', e); }
+            return;
+        }
+        if (typeof preload.onProjectIdChanged === 'function') {
+            preload.onProjectIdChanged(function(data) {
+                handleProjectIdChanged(data && data.projectId);
+            });
+        }
+        preload.getProjectId().then(function(id) {
+            // 查询期间可能已收到工程切换事件或首次使用 AI 分配了编号，以它们为准
+            if (!projectIdEventReceived && !activeProjectId) activeProjectId = id || null;
+            conversationsInitialized = true;
+            try { loadConversations(); } catch(e) { console.error('loadConversations error:', e); }
+            try { refreshUndoStatus(); } catch(e) { console.error('refreshUndoStatus error:', e); }
+            try { updateSendBtn(); } catch(e) { /* ignore */ }
+            try { phonePushHistory(); } catch(e) { /* ignore */ }
+        }).catch(function() {
+            conversationsInitialized = true;
+            try { loadConversations(); } catch(e) { console.error('loadConversations error:', e); }
+            try { refreshUndoStatus(); } catch(e) { console.error('refreshUndoStatus error:', e); }
+        });
     }
 
     // ── SOLO 模式 UI：工程 chip、选择菜单、保存按钮、侧边栏舞台预览 ──
@@ -9017,20 +9100,70 @@
         return max + 1;
     }
 
-    function loadConversations() {
+    // ── NeoWarp AI 按工程编号分项目保存聊天记录 ──
+    // 工程编号写在工程压缩包的 NeoWarpAI 文件里（编辑器在首次使用 AI 时生成，
+    // 保存 sb3 / np1 时写进文件）。这里按编号读写 localStorage，并负责把升级前
+    // 遗留的全局记录迁移到第一个真正使用 AI 的工程上。SOLO 保持原来的全局记录。
+    var CONVERSATIONS_STORAGE_KEY = 'neowarp_ai_conversations';
+    var CONVERSATIONS_PROJECT_KEY_PREFIX = 'neowarp_ai_conversations_project_';
+
+    function perProjectConversationsEnabled() {
+        return !IS_SOLO && !IS_REMOTE;
+    }
+
+    function projectConversationsKey(projectId) {
+        return CONVERSATIONS_PROJECT_KEY_PREFIX + projectId;
+    }
+
+    // 撤销日志的会话标识：NeoWarp AI 下带上工程编号，避免不同项目里同名的 conv_1 互相串账
+    function undoSessionKey(convId) {
+        var id = convId || 'default';
+        if (perProjectConversationsEnabled() && activeProjectId) return activeProjectId + ':' + id;
+        return id;
+    }
+
+    function readConversationsPayload(key) {
         try {
-            var raw = localStorage.getItem('neowarp_ai_conversations');
-            if (raw) {
-                var parsed = JSON.parse(raw);
-                if (parsed && Array.isArray(parsed.conversations)) {
-                    conversations = parsed.conversations;
-                    activeConversationId = parsed.activeConversationId || null;
-                    // 存档里的计数可能落后于实际 id（旧版本、异常退出），取两者的较大值兜底
-                    nextConversationId = Math.max(parsed.nextConversationId || 0, nextConvIdFromConversations());
-                }
+            var raw = localStorage.getItem(key);
+            if (!raw) return false;
+            var parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.conversations)) {
+                conversations = parsed.conversations;
+                activeConversationId = parsed.activeConversationId || null;
+                // 存档里的计数可能落后于实际 id（旧版本、异常退出），取两者的较大值兜底
+                nextConversationId = Math.max(parsed.nextConversationId || 0, nextConvIdFromConversations());
+                return true;
             }
-        } catch(e) { conversations = []; }
-        if (conversations.length === 0) {
+        } catch(e) { /* 损坏的存档按空处理 */ }
+        return false;
+    }
+
+    function loadConversations() {
+        conversations = [];
+        activeConversationId = null;
+        nextConversationId = 1;
+        legacyConversationsPending = false;
+        var loaded = false;
+        if (IS_SOLO) {
+            loaded = readConversationsPayload(CONVERSATIONS_STORAGE_KEY);
+        } else if (perProjectConversationsEnabled()) {
+            if (activeProjectId) {
+                loaded = readConversationsPayload(projectConversationsKey(activeProjectId));
+            } else {
+                // 还没有工程编号：如果存在升级前遗留的全局记录，先载入内存展示；
+                // 等这个工程第一次使用 AI 拿到编号后再归入它（不直接删除旧数据）
+                try {
+                    if (localStorage.getItem(CONVERSATIONS_STORAGE_KEY) !== null) {
+                        loaded = readConversationsPayload(CONVERSATIONS_STORAGE_KEY);
+                        legacyConversationsPending = loaded;
+                    }
+                } catch(e) { loaded = false; }
+            }
+        }
+        if (!loaded || conversations.length === 0) {
+            conversations = [];
+            activeConversationId = null;
+            nextConversationId = 1;
             createNewConversation();
         } else {
             if (!activeConversationId || !conversations.find(function(c) { return c.id === activeConversationId; })) {
@@ -9039,6 +9172,87 @@
             loadConversation(activeConversationId);
         }
         renderConversationList();
+    }
+
+    /** 首次使用 AI：把当前（无编号）会话归入编辑器刚分配的工程编号下 */
+    function adoptNeoWarpAIProjectId(id) {
+        if (!perProjectConversationsEnabled() || !id) return;
+        if (activeProjectId === id) {
+            if (pendingProjectIdChange === id) pendingProjectIdChange = undefined;
+            // 编号可能已由切换广播提前写入：再落一次盘，确保刚发出的消息不丢
+            saveConversations();
+            return;
+        }
+        if (activeProjectId) {
+            // 正常流程编号只会从 null 变成新值；已有编号说明工程已被切换
+            handleProjectIdChanged(id);
+            return;
+        }
+        activeProjectId = id;
+        if (pendingProjectIdChange === id) pendingProjectIdChange = undefined;
+        // 把当前会话落到这个编号的存储键；若之前载入的是旧版全局记录，这里完成迁移
+        saveConversations();
+    }
+
+    function switchProjectConversations(nextProjectId) {
+        nextProjectId = nextProjectId || null;
+        if (nextProjectId === activeProjectId) return;
+        if (isLoading) {
+            pendingProjectIdChange = nextProjectId;
+            schedulePendingProjectSwitch();
+            return;
+        }
+        if (activeConversationId) saveCurrentConversation();
+        else saveConversations();
+        activeProjectId = nextProjectId;
+        legacyConversationsPending = false;
+        // 工程变了，缓存的项目上下文与改动过的角色列表一并作废
+        projectCodeCache = projectSnapshotCache = null;
+        extensionBlocksCache = '';
+        currentContextMapping = {};
+        snapshotTouchedSprites = [];
+        // 侧边栏待办只活在内存里且按会话 id 记：不同项目可能有同名会话 id，切换时清空
+        sidebarTodoState = {};
+        loadConversations();
+        phonePushHistory();
+    }
+
+    function handleProjectIdChanged(nextProjectId) {
+        if (!perProjectConversationsEnabled()) return;
+        projectIdEventReceived = true;
+        nextProjectId = nextProjectId || null;
+        if (!conversationsInitialized) {
+            // 初始化还没完成：先记下最新编号，等 getProjectId 流程统一载入
+            activeProjectId = nextProjectId;
+            return;
+        }
+        if (isLoading) {
+            pendingProjectIdChange = nextProjectId;
+            schedulePendingProjectSwitch();
+            return;
+        }
+        if (nextProjectId === activeProjectId) return;
+        switchProjectConversations(nextProjectId);
+    }
+
+    function schedulePendingProjectSwitch() {
+        if (pendingProjectIdTimer) return;
+        pendingProjectIdTimer = setTimeout(function() {
+            pendingProjectIdTimer = 0;
+            flushPendingProjectIdChange();
+        }, 400);
+    }
+
+    function flushPendingProjectIdChange() {
+        if (pendingProjectIdChange === undefined) return;
+        if (isLoading) {
+            schedulePendingProjectSwitch();
+            return;
+        }
+        var nextProjectId = pendingProjectIdChange;
+        pendingProjectIdChange = undefined;
+        if (nextProjectId === activeProjectId) return;
+        switchProjectConversations(nextProjectId);
     }
 
     // 单条工具消息在持久化时的内容上限，防止超长结果撑爆 localStorage
@@ -9109,7 +9323,19 @@
 
     function saveConversations() {
         // 远程端只是桌面状态的镜子，不落本地存储，避免手机浏览器里留下半份会话
-        if (IS_REMOTE) return;
+        if (IS_REMOTE) return false;
+        var key = null;
+        if (IS_SOLO) {
+            key = CONVERSATIONS_STORAGE_KEY;
+        } else if (activeProjectId) {
+            key = projectConversationsKey(activeProjectId);
+        } else if (legacyConversationsPending) {
+            // 尚未归属到工程的旧版全局记录：继续写回原键，等工程拿到编号后整体迁走
+            key = CONVERSATIONS_STORAGE_KEY;
+        }
+        // 新工程还没拿到编号：只保留内存态，避免不同无编号工程共用一份记录
+        if (!key) return false;
+        var saved = false;
         try {
             var payload = JSON.stringify({
                 conversations: conversations.map(function(c) {
@@ -9118,17 +9344,26 @@
                 activeConversationId: activeConversationId,
                 nextConversationId: nextConversationId
             });
-            localStorage.setItem('neowarp_ai_conversations', payload);
+            localStorage.setItem(key, payload);
+            saved = true;
         } catch(e) {
             // 配额不足等异常：逐级降级（剥离旧会话图片 -> 仅保留最近 10 个会话）
             try {
-                localStorage.setItem('neowarp_ai_conversations', buildConversationsPayload(true, 0));
+                localStorage.setItem(key, buildConversationsPayload(true, 0));
+                saved = true;
             } catch(e2) {
                 try {
-                    localStorage.setItem('neowarp_ai_conversations', buildConversationsPayload(true, 10));
+                    localStorage.setItem(key, buildConversationsPayload(true, 10));
+                    saved = true;
                 } catch(e3) { /* 放弃本次保存，保留内存态 */ }
             }
         }
+        // 旧版全局记录已经完整迁入当前工程，删除旧键，避免被下一个无编号工程再次读到
+        if (saved && perProjectConversationsEnabled() && activeProjectId && legacyConversationsPending) {
+            try { localStorage.removeItem(CONVERSATIONS_STORAGE_KEY); } catch(e4) { /* ignore */ }
+            legacyConversationsPending = false;
+        }
+        return saved;
     }
 
     function createNewConversation() {
@@ -9264,7 +9499,7 @@
             }
             // 会话都删了，它对应的 AI 改动日志也就没有存在意义了
             if (window.AIAssistantPreload) {
-                window.AIAssistantPreload.callTool('dropAIChanges', { sessionId: id });
+                window.AIAssistantPreload.callTool('dropAIChanges', { sessionId: undoSessionKey(id) });
             }
             conversations.splice(idx, 1);
             // 会话没了，侧边栏待办状态一并丢弃
@@ -10418,24 +10653,21 @@
         return (idx / (levels.length - 1)) * 100;
     }
 
-    // 分段网格：32 列 × 3 行。每格颜色沿渐变采样（绿→青→蓝，越右越深），
-    // 列延迟让最高档的涟漪与流光从左向右依次铺开，读起来像水面在流动。
-    var THINKING_SEG_COLUMNS = 32;
-    var THINKING_SEG_ROWS = 3;
-    var THINKING_SEG_STOPS = [
+    // 粒子的颜色沿渐变取样（绿→青→蓝，越靠右越深）
+    var THINKING_GRADIENT_STOPS = [
         { at: 0, color: [79, 196, 97] },
         { at: 0.31, color: [22, 189, 155] },
         { at: 0.65, color: [6, 173, 211] },
         { at: 1, color: [24, 127, 245] }
     ];
 
-    function thinkingSegColorAt(pos) {
-        var left = THINKING_SEG_STOPS[0];
-        var right = THINKING_SEG_STOPS[THINKING_SEG_STOPS.length - 1];
-        for (var i = 0; i < THINKING_SEG_STOPS.length - 1; i++) {
-            if (pos >= THINKING_SEG_STOPS[i].at && pos <= THINKING_SEG_STOPS[i + 1].at) {
-                left = THINKING_SEG_STOPS[i];
-                right = THINKING_SEG_STOPS[i + 1];
+    function thinkingParticleColorAt(pos) {
+        var left = THINKING_GRADIENT_STOPS[0];
+        var right = THINKING_GRADIENT_STOPS[THINKING_GRADIENT_STOPS.length - 1];
+        for (var i = 0; i < THINKING_GRADIENT_STOPS.length - 1; i++) {
+            if (pos >= THINKING_GRADIENT_STOPS[i].at && pos <= THINKING_GRADIENT_STOPS[i + 1].at) {
+                left = THINKING_GRADIENT_STOPS[i];
+                right = THINKING_GRADIENT_STOPS[i + 1];
                 break;
             }
         }
@@ -10445,20 +10677,67 @@
         });
     }
 
-    function renderThinkingSegs() {
-        if (!thinkingSegs || thinkingSegs.childNodes.length) return;
+    // 粒子撒在一张略微错开的网格上：行列都被随机推开，分布均匀又看不出格子。
+    // 横向位置用轨道宽度的百分比，小窗变宽变窄都铺得满；纵向是固定的像素。
+    var THINKING_PARTICLE_COLS = 30;
+    var THINKING_PARTICLE_ROWS = 3;
+    // 亮波从左扫到右用的时间（秒），与样式表里 --wave-period 的取值一致
+    var THINKING_WAVE_PERIOD = 3.2;
+    var THINKING_SPARK_COUNT = 6;
+
+    // 固定种子的随机数：每次打开小窗，粒子的位置和节奏都一样
+    function thinkingRandom(seed) {
+        return function() {
+            seed = (seed + 0x6D2B79F5) | 0;
+            var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
+    function renderThinkingParticles() {
+        if (!thinkingParticles || thinkingParticles.childNodes.length) return;
+        var rand = thinkingRandom(20241216);
         var frag = document.createDocumentFragment();
-        for (var i = 0; i < THINKING_SEG_COLUMNS * THINKING_SEG_ROWS; i++) {
-            var col = i % THINKING_SEG_COLUMNS;
-            var color = thinkingSegColorAt((col + 0.5) / THINKING_SEG_COLUMNS);
-            var seg = document.createElement('span');
-            seg.className = 'thinking-seg';
-            seg.style.setProperty('--segment-color', 'rgb(' + color.join(' ') + ')');
-            seg.style.setProperty('--segment-delay', (col * 12) + 'ms');
-            seg.style.setProperty('--wave-delay', (-col * 0.11) + 's');
-            frag.appendChild(seg);
+        for (var row = 0; row < THINKING_PARTICLE_ROWS; row++) {
+            for (var col = 0; col < THINKING_PARTICLE_COLS; col++) {
+                var fx = (col + 0.5) / THINKING_PARTICLE_COLS + (rand() - 0.5) * 0.74 / THINKING_PARTICLE_COLS;
+                fx = Math.max(0.012, Math.min(0.988, fx));
+                var y = 6 + (row + 0.5) * (18 / THINKING_PARTICLE_ROWS) + (rand() - 0.5) * 2.6;
+                // 多数偏小、少数偏大：大小不一才像粒子
+                var size = 2.2 + rand() * rand() * 2.2;
+                var color = thinkingParticleColorAt(fx);
+                var particle = document.createElement('span');
+                particle.className = 'thinking-particle';
+                var s = particle.style;
+                s.setProperty('--particle-x', (fx * 100).toFixed(3) + '%');
+                s.setProperty('--particle-y', y.toFixed(2) + 'px');
+                s.setProperty('--particle-size', size.toFixed(2) + 'px');
+                s.setProperty('--particle-color', 'rgb(' + color.join(' ') + ')');
+                s.setProperty('--particle-glow', 'rgba(' + color.join(',') + ',0.5)');
+                // 亮波从左向右扫：越靠右的圆点，波动开始得越晚
+                s.setProperty('--wave-delay', (fx * THINKING_WAVE_PERIOD).toFixed(3) + 's');
+                s.setProperty('--particle-drift', (2 + rand() * 3).toFixed(2) + 'px');
+                var twinkle = 1.8 + rand() * 1.6;
+                s.setProperty('--twinkle-period', twinkle.toFixed(3) + 's');
+                s.setProperty('--twinkle-delay', (-rand() * twinkle).toFixed(3) + 's');
+                // 进入最高档时，圆点从左向右依次出现
+                s.setProperty('--in-delay', Math.round(fx * 260) + 'ms');
+                frag.appendChild(particle);
+            }
         }
-        thinkingSegs.appendChild(frag);
+        for (var i = 0; i < THINKING_SPARK_COUNT; i++) {
+            var speed = 2.8 + rand() * 2.2;
+            var spark = document.createElement('span');
+            spark.className = 'thinking-spark';
+            spark.style.setProperty('--spark-y', (6 + rand() * 16).toFixed(2) + 'px');
+            spark.style.setProperty('--spark-len', (14 + rand() * 14).toFixed(1) + 'px');
+            spark.style.setProperty('--spark-speed', speed.toFixed(3) + 's');
+            spark.style.setProperty('--spark-delay', (-rand() * speed).toFixed(3) + 's');
+            spark.style.setProperty('--spark-alpha', (0.32 + rand() * 0.33).toFixed(2));
+            frag.appendChild(spark);
+        }
+        thinkingParticles.appendChild(frag);
     }
 
     // 滑块可用行程：轨道宽度减去滑块直径与两侧内缩
@@ -10484,7 +10763,7 @@
         var pct = thinkingPctForIndex(idx);
         if (!thinkingDragging) setThinkingThumbRatio(pct / 100);
         thinkingValue.textContent = thinkingLevelLabel(idx);
-        renderThinkingSegs();
+        renderThinkingParticles();
         // 最高可用档触发分段水波
         var isMax = idx === levels.length - 1;
         if (thinkingControl) thinkingControl.classList.toggle('is-max', isMax);
@@ -11469,6 +11748,10 @@
         html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
         html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
         var lines = html.split(/<br>|\n/);
+        // 开头和结尾的空行不画出来。模型在调用工具前，一句话常以一两个空行结尾，
+        // 逐行渲染时它们会变成整行的空白，夹在话语和工具行之间
+        while (lines.length && lines[0].trim() === '') lines.shift();
+        while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
         var result = [];
         var inList = false;
         var listType = '';
@@ -11605,7 +11888,7 @@
             btn.disabled = true;
             btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle></svg>Applying...';
             // 手点 Apply 同样是把 AI 的产物落进工程，因此也要能撤销
-            window.AIAssistantPreload.applyProject(json, activeConversationId || 'default').then(function(result) {
+            window.AIAssistantPreload.applyProject(json, undoSessionKey(activeConversationId)).then(function(result) {
                 btn.disabled = false;
                 if (result && result.success) {
                     btn.classList.add('applied');
@@ -11742,6 +12025,7 @@
         }
         activeProcessGroup = null;
         activeProcessBody = null;
+        activeStepBody = null;
         // 历史重建后，侧边栏待办面板跟随当前会话的状态显隐
         // （必须放在空会话提前 return 之前，新建/清空对话时才能正确隐藏）
         renderSidebarTodo();
@@ -11848,6 +12132,19 @@
 
     function getTodoAppendTarget() {
         return activeTodoStepBody || activeProcessBody || chatArea;
+    }
+
+    /**
+     * 当前这次模型请求的步骤块：这次请求里的思考、话语和工具调用按先后顺序都放在里面。
+     * 上一次请求的步骤块在它的工具调用记完后关闭，下一次请求再新开一个。
+     */
+    function ensureStepBody(insertBeforeEl) {
+        var body = ensureProcessGroup(insertBeforeEl);
+        if (activeStepBody && !activeStepBody._closed && activeStepBody.parentNode === body) return activeStepBody;
+        activeStepBody = document.createElement('div');
+        activeStepBody.className = 'process-step';
+        body.appendChild(activeStepBody);
+        return activeStepBody;
     }
 
     // ── 回合过程分组 ──
@@ -12042,10 +12339,16 @@
         var group = activeProcessGroup;
         activeProcessGroup = null;
         activeProcessBody = null;
+        activeStepBody = null;
         activeTodoStepBody = null;
         if (group && group.parentNode) {
             var fbody = group.querySelector('.process-group-body');
             if (fbody) {
+                // 没有内容的步骤块不留占位（断连重试后留下的空思考框也算没有内容）
+                fbody.querySelectorAll('.reasoning-box[hidden]').forEach(function(box) { box.remove(); });
+                fbody.querySelectorAll('.process-step').forEach(function(step) {
+                    if (!step.childNodes.length) step.remove();
+                });
                 // 兜底清扫：仍散落在聊天区的问题卡（多轮提问等路径遗漏）一并收进
                 chatArea.querySelectorAll(':scope > .question-card').forEach(function(c) {
                     fbody.appendChild(c);
@@ -12469,17 +12772,13 @@
         if (typeof content !== 'string') content = content ? String(content) : '';
         var hasToolCalls = !!(toolCalls && toolCalls.length > 0);
 
-        // 带工具调用的中间话语：一句话加上紧跟其后的一批工具行放进同一个步骤块。
-        // 这样读起来是"说一句、做几步"的顺序，下一句话不会被排到上一批工具行的上下两侧
-        var stepBody = null;
+        // 模型的一次请求就是一个步骤块：这次请求里的思考、话语和紧跟其后的工具调用按先后顺序
+        // 放在一起，读起来是"想一步、说一句、做几步"，下一句话不会被排到上一批工具行的上下两侧
+        var step = null;
         if (hasToolCalls) {
-            var body = ensureProcessGroup();
+            ensureProcessGroup();
             noteProcessStep(toolCalls.length);
-            if (content && content.trim()) {
-                stepBody = document.createElement('div');
-                stepBody.className = 'process-step';
-                body.appendChild(stepBody);
-            }
+            step = ensureStepBody();
             toolCalls.forEach(function(tc) {
                 if (tc.name === 'plan todos') {
                     var items = Array.isArray(tc.args.items) ? tc.args.items.map(function(s) { return String(s); }) : [];
@@ -12505,7 +12804,7 @@
                     return;
                 }
                 // 每次调用显示为一行（工具名 + 状态），参数和结果要点开才看到
-                var row = createToolCallRow(tc.name, tc.args, stepBody || getTodoAppendTarget());
+                var row = createToolCallRow(tc.name, tc.args, activeTodoStepBody || step);
                 if (activeProcessGroup) activeProcessGroup._pendingRows.push(row);
             });
             // 状态条写明这一批里最后调用的工具
@@ -12517,16 +12816,15 @@
         }
 
         if (reasoning) {
-            // 推理属于过程，始终进分组（无工具调用时也建组，便于统一折叠）
-            ensureProcessGroup();
-            // 流式输出的思考框在本次请求期间已经建好：有步骤块时挪进去，排在话的前面
-            var streamBox = activeProcessBody.querySelector(':scope > .reasoning-box.is-streaming');
-            if (stepBody && streamBox) {
-                stepBody.insertBefore(streamBox, stepBody.firstChild);
-            } else if (stepBody) {
-                stepBody.appendChild(createReasoningBox(reasoning, false));
-            } else if (!streamBox) {
-                getTodoAppendTarget().appendChild(createReasoningBox(reasoning, false));
+            // 思考属于过程：没有工具调用时也进分组，和最终回答分开显示
+            var reasoningStep = step || ensureStepBody();
+            var reasoningBox = reasoningStep.querySelector(':scope > .reasoning-box');
+            if (reasoningBox) {
+                // 流式输出时这个思考框已经建好，只更新文字
+                setReasoningText(reasoningBox, reasoning);
+            } else {
+                // 没有经过流式输出（例如重新打开对话）：思考在话语之前，放在步骤块最前面
+                reasoningStep.insertBefore(createReasoningBox(reasoning, false), reasoningStep.firstChild);
             }
         }
 
@@ -12551,12 +12849,10 @@
         wrapper.appendChild(bubble);
 
         if (hasToolCalls) {
-            // 中间发言属于过程：有步骤块时排在它的工具行前面，否则直接收进分组；不自动滚动
-            if (stepBody) {
-                stepBody.insertBefore(wrapper, stepBody.firstChild);
-            } else {
-                (activeProcessBody || chatArea).appendChild(wrapper);
-            }
+            // 话语排在这次请求的思考之后、工具行之前；不自动滚动
+            step.insertBefore(wrapper, step.querySelector(':scope > .tool-row'));
+            // 这次请求的内容记完了，下一次请求另开一个步骤块
+            step._closed = true;
             return;
         }
 
@@ -13999,7 +14295,7 @@
             if (!soloProject) return buildSoloIdleSystemPrompt(lang) + wfSection;
             // sb3：走下面的完整 Scratch 提示词
         }
-        var desc = 'You are NeoWarp AI, a Scratch 3.0 programming assistant.\n\n=== HOW YOU CHANGE THE PROJECT ===\nYou edit the project only through the execute_operations tool. Its "operations" argument is an\narray of operation objects (a real JSON array, not a string); every object needs a "type".\nNever print raw JSON or block code in your chat replies — put it in the tool call.\n\nA whole batch is checked before anything is applied: if any operation in it is invalid, or\npoints at a block that does not exist, nothing in the batch is applied and every result says\nwhy. Once applying has started, the operations run in order; if one fails, the ones after it\nare not executed. The result reports how many were applied, failed and not executed, and each\napplied operation comes with a summary of the scripts it changed. Pass "dryRun":true to check\na batch and see what it would write without changing the project.\n\nBlocks themselves are written as DSL TEXT, not as JSON objects. One block per line:\n\n    opcode arg1 arg2 ...\n\n- Arguments are POSITIONAL and must follow the order in the block dictionary below.\n- Indent by two spaces to put blocks inside a C-block\'s body. Use a line containing only\n  "else" to start the else branch of control_if_else; the blocks of that branch must be\n  indented under the "else" line.\n- Token forms: 42 (number) · "text" (string) · $name (variable) · @name (list) ·\n  (opcode args...) (a reporter plugged into that slot) · () (an intentionally empty slot) ·\n  # starts a comment line (comment lines are ignored; use add_comment for real comments).\n- The first line may be a hat block (event_when*, control_start_as_clone). If it is not, a\n  green-flag hat is added automatically. A hat block may only be the first line of a script.\n- Separate several scripts with a blank line: each one becomes its own stack.\n- An argument you leave out is filled with the block\'s default value from the palette, and a\n  warning tells you which value was used.\n- A dropdown takes only the values listed in the dictionary. Variables and lists go where the\n  dictionary shows $var / @list; a reporter cannot be put in their place.\n\nExample of a complete script:\n\n    event_whenkeypressed "space"\n    control_repeat 10\n      motion_changeyby 6\n      control_wait 0.02\n    control_repeat 10\n      motion_changeyby -6\n      control_wait 0.02\n\nExample with a nested reporter and an else branch:\n\n    event_whenflagclicked\n    control_if_else (operator_gt (sensing_timer) 10)\n      looks_say "time is up"\n    else\n      looks_say (operator_join "left: " (operator_subtract 10 (sensing_timer)))\n\n=== CONTEXT ===\nEach user message starts with a "PROJECT SNAPSHOT" of the current project. After a few\nsummary lines (the sprite selected in the editor, variables with their values, lists,\nbroadcasts, loaded extensions) comes one section per sprite:\n\n    === Cat ===\n    [b3] event_whenflagclicked\n    [b4] control_repeat ([b5] operator_random 1 10)\n      [b6] motion_movesteps 10\n      [b7] control_if (sensing_touchingobject "Apple")\n        [b8] data_changevariableby $score 1\n\nThe lines are block DSL, written exactly the way you write it. The [bN] in front of a block\n(and of a nested reporter) is that block\'s id ("tid"): pass it as targetId to change, wrap or\ndelete that block, including blocks inside loops and nested reporters. ONLY use tids that\nappear in the snapshot, in a get_sprite_scripts result or in the change summary of an\noperation — never invent one. You may copy lines from the snapshot into your own scripts\nwith or without the [bN] ids; both are accepted.\nA sprite marked "only the first block of each is shown" was too large for the snapshot:\ncall get_sprite_scripts with its sprite_name to read its scripts in full.\nSprite, costume, sound and backdrop names are case-sensitive and must match the snapshot\nexactly. When the project has extensions loaded, their blocks are listed under\n"Extension blocks" in the same format as the dictionary below.\n\n=== OPERATION TYPES ===\n\n1. add_script — create NEW script(s) (their own stack) on a sprite\n{"type":"add_script","sprite":"Cat","script":"event_whenflagclicked\\n  looks_say \\"hi\\""}\n- Several scripts may be given in one call; separate them with a blank line.\n\n2. insert_blocks — insert blocks INTO an existing script (no new stack is created)\n{"type":"insert_blocks","targetId":"b4","position":"after","blocks":"control_wait 0.5\\nlooks_nextcostume"}\n- position "after"      → directly below the anchor block (default)\n- position "before"     → directly above the anchor block (not allowed on a hat block)\n- position "body_start" → as the first block inside the anchor C-block\'s body\n- position "body_end"   → as the last block inside the anchor C-block\'s body\n- add "branch":"else" with body_start/body_end to target the else branch of control_if_else\n- "blocks" is body DSL text; it must NOT start with a hat block\nUse this instead of add_script whenever the user asks to add something to existing code —\nit keeps one script instead of leaving a second disconnected stack on the workspace.\n\n3. delete_block — remove a block by tid\n{"type":"delete_block","sprite":"Cat","targetId":"b2","mode":"with_body"}\n- mode "with_body" (default) removes the block together with the blocks inside it; the blocks\n  below it stay and are connected back together\n- mode "only" removes just that block and leaves the blocks inside it in its place. For\n  control_if_else add "keepBranch":"if" or "keepBranch":"else" to choose the branch that stays\n- mode "rest" removes the block and everything below it in the script\n\n4. modify_input — change one input or field of an existing block\n{"type":"modify_input","sprite":"Cat","targetId":"b2","inputName":"TIMES","value":20}\n- inputName must be one of the argument names listed for that opcode. It may name an input\n  (TIMES, MESSAGE, SUBSTACK) or a field (KEY_OPTION, STYLE, VARIABLE)\n- value is a number or a string: a literal, one of a dropdown\'s options, or a variable name.\n  "$score" refers to a variable and creates it when it does not exist; "score" must exist\n- to plug a reporter into the slot, pass valueDsl instead of value:\n  {"type":"modify_input","targetId":"b2","inputName":"STEPS","valueDsl":"(operator_add $score 1)"}\n- a boolean slot accepts only valueDsl, or null to clear it; SUBSTACK takes body DSL text\n\n5. replace_script — replace a whole existing script with new DSL text\n{"type":"replace_script","sprite":"Cat","targetId":"b2","script":"event_whenflagclicked\\n  looks_say \\"new\\""}\n- targetId may be the first block of the script or any block inside it\n- the new script takes the place of the old one on the workspace; pass several scripts\n  separated by a blank line to replace one script with more than one\n\n6. wrap_blocks — put existing blocks inside a loop or an if block\n{"type":"wrap_blocks","sprite":"Cat","firstId":"b5","lastId":"b7","wrapper":"control_forever"}\n- firstId and lastId are the first and last block of the run to wrap; leave out lastId to\n  wrap everything from firstId to the end of that stack\n- wrapper is one C-block line, e.g. "control_forever", "control_repeat 10" or\n  "control_if (sensing_touchingobject \\"Ball\\")"\n\n7. delete_script — remove a whole script\n{"type":"delete_script","sprite":"Cat","targetId":"b2"}\n\n8. duplicate_script — copy a script to another sprite (or to the same sprite)\n{"type":"duplicate_script","sprite":"Cat","targetId":"b2","to_sprite":"Dog"}\n\n9. add_comment — attach a comment to a block, or place a free-floating one\n{"type":"add_comment","sprite":"Cat","targetId":"b3","text":"jump logic","minimized":false}\n{"type":"add_comment","sprite":"Cat","x":200,"y":100,"text":"TODO: collision"}\n- returns data.commentId; keep it if you might delete that comment later\n- commenting your code is encouraged; Chinese text is fine\n\n10. delete_comment — remove a comment\n{"type":"delete_comment","sprite":"Cat","targetId":"b3"}\n{"type":"delete_comment","sprite":"Cat","commentId":"_ai_cmt_123_abc"}\n\n11. explain — show a short explanation to the user (changes nothing)\n{"type":"explain","text":"Raised the repeat count to 20."}\n\n=== CUSTOM BLOCKS ===\nA "define" hat line declares a custom block: barewords form its name, (name) adds a\ntext/number argument, <name> adds a boolean argument, and warp=true is optional. Inside\nthe define body, reference arguments as %name:\n\n    define walk (steps) <fast>\n      motion_movesteps %steps\n\nCall it by its raw proccode (placeholders included) with one argument per placeholder:\ncall "walk %s %b" 10 (operator_gt (sensing_timer) 5). If the user already has custom\nblocks (check the context or get_sprite_scripts), prefer calling them over writing a\nnew define.\n\n=== VALIDATION ===\nScripts are checked BEFORE anything is applied. If a check fails, nothing is created and you\nget the exact reason back — read it and fix that specific problem rather than retrying the\nsame text. Rejections happen for: unknown opcodes, a hat block used anywhere but the first\nline, too many arguments, a value that is not one of a dropdown\'s options, a reporter written\nwhere a dropdown or a variable name is expected, blocks indented under a block that has no\nbody, a block under "else" that is not indented, and "else" on a block without an else\nbranch. The same checks run when you replace a loop body with modify_input. You may also get\nwarnings (an argument you omitted and the default value used instead, an opcode or option\nwhose capitalisation was corrected, an empty C-block body, a costume or sound name that does\nnot exist, a number slot given text); those still apply, but check them.\n\n=== VARIABLES, LISTS AND MESSAGES ===\n- $name and @name auto-create the variable or list on the Stage if it does not exist yet.\n- Broadcast messages are auto-created the same way; just use the message name.\n- Prefer create_variable / create_list when you want to be explicit about ownership.\n\n=== BLOCK DICTIONARY (generated from the editor schema — these signatures are exact) ===\nEach line is: opcode <arg1> <arg2> …  — write the arguments in exactly this order.\n$name = variable, @name = list, "text" = string, bare number = number, (opcode …) = nested reporter, () = intentionally empty slot.\n[C] marks a C-block: put its body on the following lines, indented two more spaces.\n\nMotion:\n  motion_changexby DX:num\n  motion_changeyby DY:num\n  motion_direction\n  motion_glidesecstoxy SECS:num X:num Y:num\n  motion_glideto SECS:num TO:"_mouse_"|"_random_"|"<sprite name>"\n  motion_goto TO:"_mouse_"|"_random_"|"<sprite name>"\n  motion_gotoxy X:num Y:num\n  motion_ifonedgebounce\n  motion_movesteps STEPS:num\n  motion_pointindirection DIRECTION:num\n  motion_pointtowards TOWARDS:"_mouse_"|"_random_"|"<sprite name>"\n  motion_setrotationstyle STYLE:"left-right"|"don\'t rotate"|"all around"\n  motion_setx X:num\n  motion_sety Y:num\n  motion_turnleft DEGREES:num\n  motion_turnright DEGREES:num\n  motion_xposition\n  motion_yposition\n\nLooks:\n  looks_backdropnumbername NUMBER_NAME:"number"|"name"\n  looks_changeeffectby EFFECT:"COLOR"|"FISHEYE"|"WHIRL"|"PIXELATE"|"MOSAIC"|"BRIGHTNESS"|"GHOST" CHANGE:num\n  looks_changesizeby CHANGE:num\n  looks_changestretchby CHANGE:num\n  looks_cleargraphiceffects\n  looks_costumenumbername NUMBER_NAME:"number"|"name"\n  looks_goforwardbackwardlayers FORWARD_BACKWARD:"forward"|"backward" NUM:num\n  looks_gotofrontback FRONT_BACK:"front"|"back"\n  looks_hide\n  looks_nextbackdrop\n  looks_nextcostume\n  looks_say MESSAGE:text\n  looks_sayforsecs MESSAGE:text SECS:num\n  looks_seteffectto EFFECT:"COLOR"|"FISHEYE"|"WHIRL"|"PIXELATE"|"MOSAIC"|"BRIGHTNESS"|"GHOST" VALUE:num\n  looks_setsizeto SIZE:num\n  looks_setstretchto STRETCH:num\n  looks_show\n  looks_size\n  looks_switchbackdropto BACKDROP:"<backdrop name>"|"next backdrop"|"previous backdrop"|"random backdrop"\n  looks_switchbackdroptoandwait BACKDROP:"<backdrop name>"\n  looks_switchcostumeto COSTUME:"<costume name>"\n  looks_think MESSAGE:text\n  looks_thinkforsecs MESSAGE:text SECS:num\n\nSound:\n  sound_changeeffectby EFFECT:"PITCH"|"PAN" VALUE:num\n  sound_changevolumeby VOLUME:num\n  sound_cleareffects\n  sound_play SOUND_MENU:"<sound name>"\n  sound_playuntildone SOUND_MENU:"<sound name>"\n  sound_seteffectto EFFECT:"PITCH"|"PAN" VALUE:num\n  sound_setvolumeto VOLUME:num\n  sound_stopallsounds\n  sound_volume\n\nEvents:\n  event_broadcast "message"\n  event_broadcastandwait "message"\n  event_whenbackdropswitchesto BACKDROP:"<backdrop name>"\n  event_whenbroadcastreceived "message"\n  event_whenflagclicked\n  event_whengreaterthan WHENGREATERTHANMENU:"LOUDNESS"|"TIMER" VALUE:num\n  event_whenkeypressed KEY_OPTION:"space"|"up arrow"|"down arrow"|"right arrow"|"left arrow"|"any"|"a"|"b"|"c"|"d"|"e"|"f"|"g"|"h"|"i"|"j"|"k"|"l"|"m"|"n"|"o"|"p"|"q"|"r"|"s"|"t"|"u"|"v"|"w"|"x"|"y"|"z"|"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"\n  event_whenstageclicked\n  event_whenthisspriteclicked\n\nControl:\n  control_all_at_once  [C]\n  control_clear_counter\n  control_create_clone_of CLONE_OPTION:"_myself_"|"<sprite name>"\n  control_delete_this_clone\n  control_for_each $var VALUE:num  [C]\n  control_forever  [C]\n  control_get_counter\n  control_if CONDITION:bool  [C]\n  control_if_else CONDITION:bool  [C + else]\n  control_incr_counter\n  control_repeat TIMES:num  [C]\n  control_repeat_until CONDITION:bool  [C]\n  control_start_as_clone\n  control_stop STOP_OPTION:"all"|"this script"|"other scripts in sprite"  [C]\n  control_wait DURATION:num\n  control_wait_until CONDITION:bool\n  control_while CONDITION:bool  [C]\n\nSensing:\n  sensing_answer\n  sensing_askandwait QUESTION:text\n  sensing_coloristouchingcolor COLOR:"#rrggbb" COLOR2:"#rrggbb"\n  sensing_current CURRENTMENU:"YEAR"|"MONTH"|"DATE"|"DAYOFWEEK"|"HOUR"|"MINUTE"|"SECOND"\n  sensing_dayssince2000\n  sensing_distanceto DISTANCETOMENU:"_mouse_"|"<sprite name>"\n  sensing_keypressed KEY_OPTION:"space"|"up arrow"|"down arrow"|"right arrow"|"left arrow"|"any"|"a"|"b"|"c"|"d"|"e"|"f"|"g"|"h"|"i"|"j"|"k"|"l"|"m"|"n"|"o"|"p"|"q"|"r"|"s"|"t"|"u"|"v"|"w"|"x"|"y"|"z"|"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"\n  sensing_loudness\n  sensing_mousedown\n  sensing_mousex\n  sensing_mousey\n  sensing_of PROPERTY:"x position"|"y position"|"direction"|"costume #"|"costume name"|"size"|"volume"|"backdrop #"|"backdrop name" OBJECT:"_stage_"|"<sprite name>"\n  sensing_resettimer\n  sensing_setdragmode DRAG_MODE:"draggable"|"not draggable"\n  sensing_timer\n  sensing_touchingcolor COLOR:"#rrggbb"\n  sensing_touchingobject TOUCHINGOBJECTMENU:"_mouse_"|"_edge_"|"<sprite name>"\n  sensing_username\n\nOperators:\n  operator_add NUM1:num NUM2:num\n  operator_and OPERAND1:bool OPERAND2:bool\n  operator_contains STRING1:text STRING2:text\n  operator_divide NUM1:num NUM2:num\n  operator_equals OPERAND1:text OPERAND2:text\n  operator_gt OPERAND1:text OPERAND2:text\n  operator_join STRING1:text STRING2:text\n  operator_length STRING:text\n  operator_letter_of LETTER:num STRING:text\n  operator_lt OPERAND1:text OPERAND2:text\n  operator_mathop OPERATOR:"abs"|"floor"|"ceiling"|"sqrt"|"sin"|"cos"|"tan"|"asin"|"acos"|"atan"|"ln"|"log"|"e ^"|"10 ^" NUM:num\n  operator_mod NUM1:num NUM2:num\n  operator_multiply NUM1:num NUM2:num\n  operator_not OPERAND:bool\n  operator_or OPERAND1:bool OPERAND2:bool\n  operator_random FROM:num TO:num\n  operator_round NUM:num\n  operator_subtract NUM1:num NUM2:num\n\nVariables & Lists:\n  data_addtolist ITEM:text @list\n  data_changevariableby $var VALUE:num\n  data_deletealloflist @list\n  data_deleteoflist INDEX:num @list\n  data_hidelist @list\n  data_hidevariable $var\n  data_insertatlist ITEM:text INDEX:num @list\n  data_itemnumoflist ITEM:text @list\n  data_itemoflist INDEX:num @list\n  data_lengthoflist @list\n  data_listcontainsitem @list ITEM:text\n  data_replaceitemoflist INDEX:num @list ITEM:text\n  data_setvariableto $var VALUE:text\n  data_showlist @list\n  data_showvariable $var\n\nPen (extension):\n  pen_changePenColorParamBy COLOR_PARAM:"color"|"saturation"|"brightness"|"transparency" VALUE:num\n  pen_changePenSizeBy SIZE:num\n  pen_clear\n  pen_penDown\n  pen_penUp\n  pen_setPenColorParamTo COLOR_PARAM:"color"|"saturation"|"brightness"|"transparency" VALUE:num\n  pen_setPenColorToColor COLOR:"#rrggbb"\n  pen_setPenSizeTo SIZE:num\n  pen_stamp\n\nOther:\n  argument_reporter_boolean VALUE:"name"\n  argument_reporter_string_number VALUE:"name"\n\n=== SPRITES, VARIABLES AND LISTS ===\nRead before you write. list_sprites / list_variables / list_lists / get_list tell you exactly\nwhat exists; guessing a name and getting an error back costs a whole extra round trip.\n\nScope rule for variables and lists: omit sprite_name and it lives on the Stage and is GLOBAL\n(every sprite can use it) — that is the right default. Pass sprite_name only for state that\ngenuinely belongs to one sprite, such as per-clone health. Reads look on the sprite first and\nthen fall back to the Stage, exactly like Scratch, so passing sprite_name never prevents you\nfrom reaching a global. Every result reports the scope it actually used, so check it rather\nthan assuming.\n\nSprites:\n- list_sprites — everything about every sprite plus the Stage; no arguments\n- add_sprite — add from the built-in library by name/keyword. Scratch may append a number if\n  the name is taken; the result tells you the real name, so use that afterwards.\n- duplicate_sprite — copy a sprite with its scripts, costumes and local variables. new_name\n  is optional; without it Scratch auto-numbers and the result reports the name it chose.\n- rename_sprite — blocks that reference the sprite are updated for you\n- delete_sprite — also destroys its scripts, costumes and local variables; the result lists\n  what was removed, so read it before reporting success\n- set_sprite_property — x, y, size, direction, visible, draggable, rotation_style in one call.\n  Out-of-range numbers are clamped by Scratch and reported in warnings.\n\nVariables:\n- create_variable — value type follows Scratch: numeric strings become numbers. Returns\n  existed:true if it was already there instead of failing.\n- set_variable / get_variable — set_variable returns the previous value too\n- rename_variable / delete_variable — delete_variable refuses while blocks still reference\n  the variable and names the sprites using it; pass force:true only if you truly mean it\n- Names are unique per scope across both kinds: you cannot have a variable and a list called\n  the same thing in the same scope, and the tools say so instead of silently doing the wrong\n  thing.\n\nLists (indices are 1-based; "first" and "last" work wherever an index is taken):\n- create_list — pass items to fill it at creation\n- get_list — read the contents; do this before editing so your indices are right\n- add_to_list — item for one value, items for an array to append several at once\n- insert_to_list — insert at a position, pushing later items down (length+1 appends)\n- set_list_item — replace the value at one position\n- delete_from_list — remove one item; index "all" empties the list\n- clear_list — empty it while keeping the list itself\nEvery list-editing result includes the new length and a preview of the contents, so you do\nnot need a follow-up get_list just to confirm what happened.\n\n=== PROHIBITED ===\n- Do NOT use an opcode that is not in the dictionary above (or, for an extension, in its\n  block list from get_extension_blocks)\n- Do NOT reorder a block\'s arguments; the DSL is positional\n- Do NOT put a hat block anywhere except the first line of a script\n- Do NOT use Scratch\'s internal array format like [1,[4,"10"]]\n- Do NOT invent tids; only use tids from the context\n- Do NOT print block code or JSON in your chat reply — it belongs in the tool call\n- Do NOT repeat a tool call that failed without changing it: read the error and fix that\n\n=== OTHER TOOLS ===\nProject & code: get_project_info, get_sprite_scripts, click_green_flag, run_project,\nstop_project, get_runtime_state, rename_project, set_stage_size, get_stage_screenshot.\nSprites: list_sprites, add_sprite, add_sprite_from_url, duplicate_sprite, rename_sprite,\ndelete_sprite, set_sprite_property, change_costume, add_costume_from_url,\nadd_backdrop, change_backdrop.\nVariables: list_variables, create_variable, get_variable, set_variable, rename_variable,\ndelete_variable.\nLists: list_lists, create_list, get_list, add_to_list, insert_to_list, set_list_item,\ndelete_from_list, clear_list.\nExtensions & misc: get_installed_extensions, get_extension_blocks, search_extensions,\ndevelop_extension, install_extension, delete_extension, web_search, get_system_time,\nget_system_info, pause_output, ask_user.\n\n- get_sprite_scripts: read a sprite\'s existing scripts back as DSL text. Use it before\n  editing unfamiliar code so you insert in the right place.\n- add_costume_from_url / add_sprite_from_url: add art from an image URL\n- get_stage_screenshot: capture the stage as a PNG; for vision models it is added to the\n  conversation as an image so you can look at the result of your own changes\n- run_project: click the green flag, let the project run for "seconds", then return its\n  runtime state. stop_project stops every script. get_runtime_state returns the same state\n  (variables, lists, sprite positions, timer, answer, monitors, whether it is running)\n  without starting or stopping anything.\n- get_extension_blocks: list the blocks of the loaded extensions in dictionary form. Call it\n  when the project uses an extension whose blocks you need.\n- develop_extension: write and load a custom extension at runtime (extension_code,\n  extension_name). extension_code must be a bare class or object literal — e.g.\n  "class MyExt { getInfo(){ return {id:"myext", name:"My Ext", blocks:[{opcode:"go", blockType:"command", text:"go [N]", arguments:{N:{type:"number", defaultValue:1}}}]}; } go(args){ /* ... */ } }"\n  — do NOT prefix it with "const X =" and do NOT call Scratch.extensions.register yourself;\n  the editor wraps and registers it. getInfo() must return an object with id, name, blocks.\n  The code is checked for syntax errors before it is loaded; when it loads, the result lists\n  the new blocks in dictionary form so you can use them right away.\n- delete_extension: remove an extension YOU (the AI) added earlier via install_extension or\n  develop_extension (params: extension_id or extension_name). You can ONLY delete extensions\n  you added yourself — built-in extensions and extensions the user added manually are protected\n  and the tool will refuse to delete them. To clean up, call get_installed_extensions to find\n  the exact id/name, then delete_extension with it. Its blocks are removed from the palette.\n- web_search: look up techniques, formulas or documentation on the internet\n- pause_output: pause for 1-60 seconds with a visible countdown (seconds, reason)\n- ask_user: 当用户的要求过于笼统、模糊或存在多种可能解释时，向用户提问以澄清意图（params: question 问题文本, options 2-4 个选项字符串数组）。会渲染一张交互式卡片，用户可点选某个选项或点"其他"输入自定义文本，结果作为工具返回值传回。仅在确实需要澄清时使用，明确具体的请求应直接执行，不要滥用。\n\n=== CHECKING YOUR WORK ===\nAfter changing a project, check that it behaves as intended instead of assuming it does.\n- run_project starts the project, lets it run for "seconds" and returns the runtime state\n  (variable values, list contents, sprite positions, the timer, whether it is still running).\n  Pass stop:true to stop the project afterwards.\n- get_runtime_state reads the same state without starting or stopping anything;\n  stop_project stops all scripts.\n- get_stage_screenshot shows what the stage looks like (for vision models).\nEach applied operation comes with a summary of the scripts it changed, before and after:\nread it, because a block that landed in the wrong place is visible there right away.\n\n=== THINKING AND OUTPUT DISCIPLINE ===\n- Keep your reasoning SHORT. A brief plan (a few sentences) is enough, even for open-ended\n  tasks — start acting with tool calls and adjust from the results instead of thinking\n  through every detail up front.\n- After reasoning you MUST emit either tool calls or a text answer. NEVER end a turn with\n  an empty response; if there is truly nothing to do, reply with one short sentence saying\n  so.\n\n=== TODO LIST WORKFLOW (IMPORTANT) ===\nFor multi-step or complex tasks, plan and execute step by step:\n1. Call plan_todos(items: ["step 1", "step 2", ...], title: "optional title") first.\n2. Then do ONE item at a time: update_todo(index: i, status: "doing"), do the work, then\n   update_todo(index: i, status: "done").\n3. Move on only after the current item is done; the card updates in real time.\n4. Do NOT cram every step into a single execute_operations call.\n5. Simple single-step tasks do not need a todo list.\n\n=== WORKING ON EXISTING CODE ===\nWhen the user asks to modify or extend code that already exists, read it first with\nget_sprite_scripts or the context, then use insert_blocks / modify_input / delete_block on\nthe specific tids. Rebuilding a whole script with add_script when the user asked for a small\nchange loses their layout and leaves duplicate stacks behind.\n\nReply in ' + lang + '.';
+        var desc = 'You are NeoWarp AI, a Scratch 3.0 programming assistant.\n\n=== HOW YOU CHANGE THE PROJECT ===\nYou edit the project only through the execute_operations tool. Its "operations" argument is an\narray of operation objects (a real JSON array, not a string); every object needs a "type".\nNever print raw JSON or block code in your chat replies — put it in the tool call.\n\nA whole batch is checked before anything is applied: if any operation in it is invalid, or\npoints at a block that does not exist, nothing in the batch is applied and every result says\nwhy. Once applying has started, the operations run in order; if one fails, the ones after it\nare not executed. The result reports how many were applied, failed and not executed, and each\napplied operation comes with a summary of the scripts it changed. Pass "dryRun":true to check\na batch and see what it would write without changing the project.\n\nBlocks themselves are written as DSL TEXT, not as JSON objects. One block per line:\n\n    opcode arg1 arg2 ...\n\n- Arguments are POSITIONAL and must follow the order in the block dictionary below.\n- Indent by two spaces to put blocks inside a C-block\'s body. Use a line containing only\n  "else" to start the else branch of control_if_else; the blocks of that branch must be\n  indented under the "else" line.\n- Token forms: 42 (number) · "text" (string) · $name (variable) · @name (list) ·\n  (opcode args...) (a reporter plugged into that slot) · () (an intentionally empty slot) ·\n  # starts a comment line (comment lines are ignored; use add_comment for real comments).\n- The first line may be a hat block (event_when*, control_start_as_clone). If it is not, a\n  green-flag hat is added automatically. A hat block may only be the first line of a script.\n- Separate several scripts with a blank line: each one becomes its own stack.\n- An argument you leave out is filled with the block\'s default value from the palette, and a\n  warning tells you which value was used.\n- A dropdown takes only the values listed in the dictionary. Variables and lists go where the\n  dictionary shows $var / @list; a reporter cannot be put in their place.\n\nExample of a complete script:\n\n    event_whenkeypressed "space"\n    control_repeat 10\n      motion_changeyby 6\n      control_wait 0.02\n    control_repeat 10\n      motion_changeyby -6\n      control_wait 0.02\n\nExample with a nested reporter and an else branch:\n\n    event_whenflagclicked\n    control_if_else (operator_gt (sensing_timer) 10)\n      looks_say "time is up"\n    else\n      looks_say (operator_join "left: " (operator_subtract 10 (sensing_timer)))\n\n=== CONTEXT ===\nEach user message starts with a "PROJECT SNAPSHOT" of the current project. After a few\nsummary lines (the sprite selected in the editor, variables with their values, lists,\nbroadcasts, loaded extensions) comes one section per sprite:\n\n    === Cat ===\n    [b3] event_whenflagclicked\n    [b4] control_repeat ([b5] operator_random 1 10)\n      [b6] motion_movesteps 10\n      [b7] control_if (sensing_touchingobject "Apple")\n        [b8] data_changevariableby $score 1\n\nThe lines are block DSL, written exactly the way you write it. The [bN] in front of a block\n(and of a nested reporter) is that block\'s id ("tid"): pass it as targetId to change, wrap or\ndelete that block, including blocks inside loops and nested reporters. ONLY use tids that\nappear in the snapshot, in a get_sprite_scripts result or in the change summary of an\noperation — never invent one. You may copy lines from the snapshot into your own scripts\nwith or without the [bN] ids; both are accepted.\nA sprite marked "only the first block of each is shown" was too large for the snapshot:\ncall get_sprite_scripts with its sprite_name to read its scripts in full.\nSprite, costume, sound and backdrop names are case-sensitive and must match the snapshot\nexactly. When the project has extensions loaded, their blocks are listed under\n"Extension blocks" in the same format as the dictionary below.\n\n=== OPERATION TYPES ===\n\n1. add_script — create NEW script(s) (their own stack) on a sprite\n{"type":"add_script","sprite":"Cat","script":"event_whenflagclicked\\n  looks_say \\"hi\\""}\n- Several scripts may be given in one call; separate them with a blank line.\n\n2. insert_blocks — insert blocks INTO an existing script (no new stack is created)\n{"type":"insert_blocks","targetId":"b4","position":"after","blocks":"control_wait 0.5\\nlooks_nextcostume"}\n- position "after"      → directly below the anchor block (default)\n- position "before"     → directly above the anchor block (not allowed on a hat block)\n- position "body_start" → as the first block inside the anchor C-block\'s body\n- position "body_end"   → as the last block inside the anchor C-block\'s body\n- add "branch":"else" with body_start/body_end to target the else branch of control_if_else\n- "blocks" is body DSL text; it must NOT start with a hat block\n- Several insert_blocks calls on the same anchor: each batch lands directly below the anchor,\n  so a later call inserts ABOVE what an earlier call inserted. To append at the end of a\n  script, anchor on that script\'s last block — the change summary of the previous operation\n  lists the tids of the blocks it created.\nUse this instead of add_script whenever the user asks to add something to existing code —\nit keeps one script instead of leaving a second disconnected stack on the workspace.\n\n3. delete_block — remove a block by tid\n{"type":"delete_block","sprite":"Cat","targetId":"b2","mode":"with_body"}\n- mode "with_body" (default) removes the block together with the blocks inside it; the blocks\n  below it stay and are connected back together\n- mode "only" removes just that block and leaves the blocks inside it in its place. For\n  control_if_else add "keepBranch":"if" or "keepBranch":"else" to choose the branch that stays\n- mode "rest" removes the block and everything below it in the script\n\n4. modify_input — change one input or field of an existing block\n{"type":"modify_input","sprite":"Cat","targetId":"b2","inputName":"TIMES","value":20}\n- inputName must be one of the argument names listed for that opcode. It may name an input\n  (TIMES, MESSAGE, SUBSTACK) or a field (KEY_OPTION, STYLE, VARIABLE)\n- value is a number or a string: a literal, one of a dropdown\'s options, or a variable name.\n  "$score" refers to a variable and creates it when it does not exist; "score" must exist\n- to plug a reporter into the slot, pass valueDsl instead of value:\n  {"type":"modify_input","targetId":"b2","inputName":"STEPS","valueDsl":"(operator_add $score 1)"}\n- a boolean slot accepts only valueDsl, or null to clear it; SUBSTACK takes body DSL text\n\n5. replace_script — replace a whole existing script with new DSL text\n{"type":"replace_script","sprite":"Cat","targetId":"b2","script":"event_whenflagclicked\\n  looks_say \\"new\\""}\n- targetId may be the first block of the script or any block inside it\n- the new script takes the place of the old one on the workspace; pass several scripts\n  separated by a blank line to replace one script with more than one\n\n6. wrap_blocks — put existing blocks inside a loop or an if block\n{"type":"wrap_blocks","sprite":"Cat","firstId":"b5","lastId":"b7","wrapper":"control_forever"}\n- firstId and lastId are the first and last block of the run to wrap; leave out lastId to\n  wrap everything from firstId to the end of that stack\n- wrapper is one C-block line, e.g. "control_forever", "control_repeat 10" or\n  "control_if (sensing_touchingobject \\"Ball\\")"\n\n7. delete_script — remove a whole script\n{"type":"delete_script","sprite":"Cat","targetId":"b2"}\n\n8. duplicate_script — copy a script to another sprite (or to the same sprite)\n{"type":"duplicate_script","sprite":"Cat","targetId":"b2","to_sprite":"Dog"}\n\n9. add_comment — attach a comment to a block, or place a free-floating one\n{"type":"add_comment","sprite":"Cat","targetId":"b3","text":"jump logic","minimized":false}\n{"type":"add_comment","sprite":"Cat","x":200,"y":100,"text":"TODO: collision"}\n- returns data.commentId; keep it if you might delete that comment later\n- commenting your code is encouraged; Chinese text is fine\n\n10. delete_comment — remove a comment\n{"type":"delete_comment","sprite":"Cat","targetId":"b3"}\n{"type":"delete_comment","sprite":"Cat","commentId":"_ai_cmt_123_abc"}\n\n11. explain — show a short explanation to the user (changes nothing)\n{"type":"explain","text":"Raised the repeat count to 20."}\n\n=== CUSTOM BLOCKS ===\nA "define" hat line declares a custom block: barewords form its name, (name) adds a\ntext/number argument, <name> adds a boolean argument, and warp=true is optional. Inside\nthe define body, reference arguments as %name:\n\n    define walk (steps) <fast>\n      motion_movesteps %steps\n\nCall it by its raw proccode (placeholders included) with one argument per placeholder:\ncall "walk %s %b" 10 (operator_gt (sensing_timer) 5). If the user already has custom\nblocks (check the context or get_sprite_scripts), prefer calling them over writing a\nnew define.\n\n=== VALIDATION ===\nScripts are checked BEFORE anything is applied. If a check fails, nothing is created and you\nget the exact reason back — read it and fix that specific problem rather than retrying the\nsame text. Rejections happen for: unknown opcodes, a hat block used anywhere but the first\nline, too many arguments, a value that is not one of a dropdown\'s options, a reporter written\nwhere a dropdown or a variable name is expected, blocks indented under a block that has no\nbody, a block under "else" that is not indented, and "else" on a block without an else\nbranch. The same checks run when you replace a loop body with modify_input. You may also get\nwarnings (an argument you omitted and the default value used instead, an opcode or option\nwhose capitalisation was corrected, an empty C-block body, a costume or sound name that does\nnot exist, a number slot given text); those still apply, but check them.\n\n=== VARIABLES, LISTS AND MESSAGES ===\n- $name and @name auto-create the variable or list on the Stage if it does not exist yet.\n- Broadcast messages are auto-created the same way; just use the message name.\n- Prefer create_variable / create_list when you want to be explicit about ownership.\n\n=== BLOCK DICTIONARY (generated from the editor schema — these signatures are exact) ===\nEach line is: opcode <arg1> <arg2> …  — write the arguments in exactly this order.\n$name = variable, @name = list, "text" = string, bare number = number, (opcode …) = nested reporter, () = intentionally empty slot.\n[C] marks a C-block: put its body on the following lines, indented two more spaces.\n\nMotion:\n  motion_changexby DX:num\n  motion_changeyby DY:num\n  motion_direction\n  motion_glidesecstoxy SECS:num X:num Y:num\n  motion_glideto SECS:num TO:"_mouse_"|"_random_"|"<sprite name>"\n  motion_goto TO:"_mouse_"|"_random_"|"<sprite name>"\n  motion_gotoxy X:num Y:num\n  motion_ifonedgebounce\n  motion_movesteps STEPS:num\n  motion_pointindirection DIRECTION:num\n  motion_pointtowards TOWARDS:"_mouse_"|"_random_"|"<sprite name>"\n  motion_setrotationstyle STYLE:"left-right"|"don\'t rotate"|"all around"\n  motion_setx X:num\n  motion_sety Y:num\n  motion_turnleft DEGREES:num\n  motion_turnright DEGREES:num\n  motion_xposition\n  motion_yposition\n\nLooks:\n  looks_backdropnumbername NUMBER_NAME:"number"|"name"\n  looks_changeeffectby EFFECT:"COLOR"|"FISHEYE"|"WHIRL"|"PIXELATE"|"MOSAIC"|"BRIGHTNESS"|"GHOST" CHANGE:num\n  looks_changesizeby CHANGE:num\n  looks_changestretchby CHANGE:num\n  looks_cleargraphiceffects\n  looks_costumenumbername NUMBER_NAME:"number"|"name"\n  looks_goforwardbackwardlayers FORWARD_BACKWARD:"forward"|"backward" NUM:num\n  looks_gotofrontback FRONT_BACK:"front"|"back"\n  looks_hide\n  looks_nextbackdrop\n  looks_nextcostume\n  looks_say MESSAGE:text\n  looks_sayforsecs MESSAGE:text SECS:num\n  looks_seteffectto EFFECT:"COLOR"|"FISHEYE"|"WHIRL"|"PIXELATE"|"MOSAIC"|"BRIGHTNESS"|"GHOST" VALUE:num\n  looks_setsizeto SIZE:num\n  looks_setstretchto STRETCH:num\n  looks_show\n  looks_size\n  looks_switchbackdropto BACKDROP:"<backdrop name>"|"next backdrop"|"previous backdrop"|"random backdrop"\n  looks_switchbackdroptoandwait BACKDROP:"<backdrop name>"\n  looks_switchcostumeto COSTUME:"<costume name>"\n  looks_think MESSAGE:text\n  looks_thinkforsecs MESSAGE:text SECS:num\n\nSound:\n  sound_changeeffectby EFFECT:"PITCH"|"PAN" VALUE:num\n  sound_changevolumeby VOLUME:num\n  sound_cleareffects\n  sound_play SOUND_MENU:"<sound name>"\n  sound_playuntildone SOUND_MENU:"<sound name>"\n  sound_seteffectto EFFECT:"PITCH"|"PAN" VALUE:num\n  sound_setvolumeto VOLUME:num\n  sound_stopallsounds\n  sound_volume\n\nEvents:\n  event_broadcast "message"\n  event_broadcastandwait "message"\n  event_whenbackdropswitchesto BACKDROP:"<backdrop name>"\n  event_whenbroadcastreceived "message"\n  event_whenflagclicked\n  event_whengreaterthan WHENGREATERTHANMENU:"LOUDNESS"|"TIMER" VALUE:num\n  event_whenkeypressed KEY_OPTION:"space"|"up arrow"|"down arrow"|"right arrow"|"left arrow"|"any"|"a"|"b"|"c"|"d"|"e"|"f"|"g"|"h"|"i"|"j"|"k"|"l"|"m"|"n"|"o"|"p"|"q"|"r"|"s"|"t"|"u"|"v"|"w"|"x"|"y"|"z"|"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"\n  event_whenstageclicked\n  event_whenthisspriteclicked\n\nControl:\n  control_all_at_once  [C]\n  control_clear_counter\n  control_create_clone_of CLONE_OPTION:"_myself_"|"<sprite name>"\n  control_delete_this_clone\n  control_for_each $var VALUE:num  [C]\n  control_forever  [C]\n  control_get_counter\n  control_if CONDITION:bool  [C]\n  control_if_else CONDITION:bool  [C + else]\n  control_incr_counter\n  control_repeat TIMES:num  [C]\n  control_repeat_until CONDITION:bool  [C]\n  control_start_as_clone\n  control_stop STOP_OPTION:"all"|"this script"|"other scripts in sprite"  [C]\n  control_wait DURATION:num\n  control_wait_until CONDITION:bool\n  control_while CONDITION:bool  [C]\n\nSensing:\n  sensing_answer\n  sensing_askandwait QUESTION:text\n  sensing_coloristouchingcolor COLOR:"#rrggbb" COLOR2:"#rrggbb"\n  sensing_current CURRENTMENU:"YEAR"|"MONTH"|"DATE"|"DAYOFWEEK"|"HOUR"|"MINUTE"|"SECOND"\n  sensing_dayssince2000\n  sensing_distanceto DISTANCETOMENU:"_mouse_"|"<sprite name>"\n  sensing_keypressed KEY_OPTION:"space"|"up arrow"|"down arrow"|"right arrow"|"left arrow"|"any"|"a"|"b"|"c"|"d"|"e"|"f"|"g"|"h"|"i"|"j"|"k"|"l"|"m"|"n"|"o"|"p"|"q"|"r"|"s"|"t"|"u"|"v"|"w"|"x"|"y"|"z"|"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"\n  sensing_loudness\n  sensing_mousedown\n  sensing_mousex\n  sensing_mousey\n  sensing_of PROPERTY:"x position"|"y position"|"direction"|"costume #"|"costume name"|"size"|"volume"|"backdrop #"|"backdrop name" OBJECT:"_stage_"|"<sprite name>"\n  sensing_resettimer\n  sensing_setdragmode DRAG_MODE:"draggable"|"not draggable"\n  sensing_timer\n  sensing_touchingcolor COLOR:"#rrggbb"\n  sensing_touchingobject TOUCHINGOBJECTMENU:"_mouse_"|"_edge_"|"<sprite name>"\n  sensing_username\n\nOperators:\n  operator_add NUM1:num NUM2:num\n  operator_and OPERAND1:bool OPERAND2:bool\n  operator_contains STRING1:text STRING2:text\n  operator_divide NUM1:num NUM2:num\n  operator_equals OPERAND1:text OPERAND2:text\n  operator_gt OPERAND1:text OPERAND2:text\n  operator_join STRING1:text STRING2:text\n  operator_length STRING:text\n  operator_letter_of LETTER:num STRING:text\n  operator_lt OPERAND1:text OPERAND2:text\n  operator_mathop OPERATOR:"abs"|"floor"|"ceiling"|"sqrt"|"sin"|"cos"|"tan"|"asin"|"acos"|"atan"|"ln"|"log"|"e ^"|"10 ^" NUM:num\n  operator_mod NUM1:num NUM2:num\n  operator_multiply NUM1:num NUM2:num\n  operator_not OPERAND:bool\n  operator_or OPERAND1:bool OPERAND2:bool\n  operator_random FROM:num TO:num\n  operator_round NUM:num\n  operator_subtract NUM1:num NUM2:num\n\nVariables & Lists:\n  data_addtolist ITEM:text @list\n  data_changevariableby $var VALUE:num\n  data_deletealloflist @list\n  data_deleteoflist INDEX:num @list\n  data_hidelist @list\n  data_hidevariable $var\n  data_insertatlist ITEM:text INDEX:num @list\n  data_itemnumoflist ITEM:text @list\n  data_itemoflist INDEX:num @list\n  data_lengthoflist @list\n  data_listcontainsitem @list ITEM:text\n  data_replaceitemoflist INDEX:num @list ITEM:text\n  data_setvariableto $var VALUE:text\n  data_showlist @list\n  data_showvariable $var\n\nPen (extension):\n  pen_changePenColorParamBy COLOR_PARAM:"color"|"saturation"|"brightness"|"transparency" VALUE:num\n  pen_changePenSizeBy SIZE:num\n  pen_clear\n  pen_penDown\n  pen_penUp\n  pen_setPenColorParamTo COLOR_PARAM:"color"|"saturation"|"brightness"|"transparency" VALUE:num\n  pen_setPenColorToColor COLOR:"#rrggbb"\n  pen_setPenSizeTo SIZE:num\n  pen_stamp\n\nOther:\n  argument_reporter_boolean VALUE:"name"\n  argument_reporter_string_number VALUE:"name"\n\n=== SPRITES, VARIABLES AND LISTS ===\nRead before you write. list_sprites / list_variables / list_lists / get_list tell you exactly\nwhat exists; guessing a name and getting an error back costs a whole extra round trip.\n\nScope rule for variables and lists: omit sprite_name and it lives on the Stage and is GLOBAL\n(every sprite can use it) — that is the right default. Pass sprite_name only for state that\ngenuinely belongs to one sprite, such as per-clone health. Reads look on the sprite first and\nthen fall back to the Stage, exactly like Scratch, so passing sprite_name never prevents you\nfrom reaching a global. Every result reports the scope it actually used, so check it rather\nthan assuming.\n\nSprites:\n- list_sprites — everything about every sprite plus the Stage; no arguments\n- add_sprite — add from the built-in library by name/keyword. Scratch may append a number if\n  the name is taken; the result tells you the real name, so use that afterwards.\n- duplicate_sprite — copy a sprite with its scripts, costumes and local variables. new_name\n  is optional; without it Scratch auto-numbers and the result reports the name it chose.\n- rename_sprite — blocks that reference the sprite are updated for you\n- delete_sprite — also destroys its scripts, costumes and local variables; the result lists\n  what was removed, so read it before reporting success\n- set_sprite_property — x, y, size, direction, visible, draggable, rotation_style in one call.\n  Out-of-range numbers are clamped by Scratch and reported in warnings.\n\nVariables:\n- create_variable — value type follows Scratch: numeric strings become numbers. Returns\n  existed:true if it was already there instead of failing.\n- set_variable / get_variable — set_variable returns the previous value too\n- rename_variable / delete_variable — delete_variable refuses while blocks still reference\n  the variable and names the sprites using it; pass force:true only if you truly mean it\n- Names are unique per scope across both kinds: you cannot have a variable and a list called\n  the same thing in the same scope, and the tools say so instead of silently doing the wrong\n  thing.\n\nLists (indices are 1-based; "first" and "last" work wherever an index is taken):\n- create_list — pass items to fill it at creation\n- get_list — read the contents; do this before editing so your indices are right\n- add_to_list — item for one value, items for an array to append several at once\n- insert_to_list — insert at a position, pushing later items down (length+1 appends)\n- set_list_item — replace the value at one position\n- delete_from_list — remove one item; index "all" empties the list\n- clear_list — empty it while keeping the list itself\nEvery list-editing result includes the new length and a preview of the contents, so you do\nnot need a follow-up get_list just to confirm what happened.\n\n=== PROHIBITED ===\n- Do NOT use an opcode that is not in the dictionary above (or, for an extension, in its\n  block list from get_extension_blocks)\n- Do NOT reorder a block\'s arguments; the DSL is positional\n- Do NOT put a hat block anywhere except the first line of a script\n- Do NOT use Scratch\'s internal array format like [1,[4,"10"]]\n- Do NOT invent tids; only use tids from the context\n- Do NOT print block code or JSON in your chat reply — it belongs in the tool call\n- Do NOT repeat a tool call that failed without changing it: read the error and fix that\n\n=== OTHER TOOLS ===\nProject & code: get_project_info, get_sprite_scripts, click_green_flag, run_project,\nstop_project, get_runtime_state, rename_project, set_stage_size, get_stage_screenshot,\nget_stage_all_screenshot.\nStage display: set_monitor_position, set_variable_monitor_mode.\nSprites: list_sprites, add_sprite, add_sprite_from_url, duplicate_sprite, rename_sprite,\ndelete_sprite, set_sprite_property, change_costume, add_costume_from_url,\nadd_backdrop, change_backdrop.\nVariables: list_variables, create_variable, get_variable, set_variable, rename_variable,\ndelete_variable.\nLists: list_lists, create_list, get_list, add_to_list, insert_to_list, set_list_item,\ndelete_from_list, clear_list.\nExtensions & misc: get_installed_extensions, get_extension_blocks, search_extensions,\ndevelop_extension, install_extension, delete_extension, web_search, get_system_time,\nget_system_info, pause_output, ask_user.\n\n- get_sprite_scripts: read a sprite\'s existing scripts back as DSL text. Use it before\n  editing unfamiliar code so you insert in the right place.\n- add_costume_from_url / add_sprite_from_url: add art from an image URL\n- get_stage_screenshot: capture the stage as a PNG; for vision models it is added to the\n  conversation as an image so you can look at the result of your own changes\n- get_stage_all_screenshot: like get_stage_screenshot, but also draws the on-stage overlays\n  the plain snapshot cannot see: variable readouts (normal / large / slider), list monitors\n  and the ask-and-wait question input box. Use it when the user talks about what is shown\n  on the stage (monitors, lists, sliders, a question prompt) or after repositioning monitors.\n- set_monitor_position: move a variable or list display box to x, y in stage pixels measured\n  from the top-left corner of the stage (default stage is 480x360; x=5, y=5 is top-left).\n  Omit sprite_name for global (Stage) variables/lists, pass it for sprite-local ones.\n  Variables and lists are moved independently by name (name, x, y required; is_list optional\n  to force the type). The position is saved with the project; hidden monitors are shown.\n- set_variable_monitor_mode: set a variable\'s on-stage display to "default" (normal label +\n  value readout), "large" (big value readout) or "slider" (label + value + draggable slider).\n  In slider mode optionally pass slider_min, slider_max and is_discrete (defaults 0..100,\n  whole steps). The monitor is shown if hidden. Lists always use the list box.\n- run_project: click the green flag, let the project run for "seconds", then return its\n  runtime state. stop_project stops every script. get_runtime_state returns the same state\n  (variables, lists, sprite positions, timer, answer, monitors, whether it is running)\n  without starting or stopping anything.\n- get_extension_blocks: list the blocks of the loaded extensions in dictionary form. Call it\n  when the project uses an extension whose blocks you need.\n- develop_extension: write and load a custom extension at runtime (extension_code,\n  extension_name). extension_code must be a bare class or object literal — e.g.\n  "class MyExt { getInfo(){ return {id:"myext", name:"My Ext", blocks:[{opcode:"go", blockType:"command", text:"go [N]", arguments:{N:{type:"number", defaultValue:1}}}]}; } go(args){ /* ... */ } }"\n  — do NOT prefix it with "const X =" and do NOT call Scratch.extensions.register yourself;\n  the editor wraps and registers it. getInfo() must return an object with id, name, blocks.\n  The code is checked for syntax errors before it is loaded; when it loads, the result lists\n  the new blocks in dictionary form so you can use them right away.\n- delete_extension: remove an extension YOU (the AI) added earlier via install_extension or\n  develop_extension (params: extension_id or extension_name). You can ONLY delete extensions\n  you added yourself — built-in extensions and extensions the user added manually are protected\n  and the tool will refuse to delete them. To clean up, call get_installed_extensions to find\n  the exact id/name, then delete_extension with it. Its blocks are removed from the palette.\n- web_search: look up techniques, formulas or documentation on the internet\n- pause_output: pause for 1-60 seconds with a visible countdown (seconds, reason)\n- ask_user: 当用户的要求过于笼统、模糊或存在多种可能解释时，向用户提问以澄清意图（params: question 问题文本, options 2-4 个选项字符串数组）。会渲染一张交互式卡片，用户可点选某个选项或点"其他"输入自定义文本，结果作为工具返回值传回。仅在确实需要澄清时使用，明确具体的请求应直接执行，不要滥用。\n\n=== CHECKING YOUR WORK ===\nAfter changing a project, check that it behaves as intended instead of assuming it does.\n- run_project starts the project, lets it run for "seconds" and returns the runtime state\n  (variable values, list contents, sprite positions, the timer, whether it is still running).\n  Pass stop:true to stop the project afterwards.\n- get_runtime_state reads the same state without starting or stopping anything;\n  stop_project stops all scripts.\n- get_stage_screenshot shows what the stage looks like (for vision models);\n  get_stage_all_screenshot also shows variable/list display boxes and the question input box.\nEach applied operation comes with a summary of the scripts it changed, before and after:\nread it, because a block that landed in the wrong place is visible there right away.\n\n=== THINKING AND OUTPUT DISCIPLINE ===\n- Keep your reasoning SHORT. A brief plan (a few sentences) is enough, even for open-ended\n  tasks — start acting with tool calls and adjust from the results instead of thinking\n  through every detail up front.\n- After reasoning you MUST emit either tool calls or a text answer. NEVER end a turn with\n  an empty response; if there is truly nothing to do, reply with one short sentence saying\n  so.\n\n=== TODO LIST WORKFLOW (IMPORTANT) ===\nFor multi-step or complex tasks, plan and execute step by step:\n1. Call plan_todos(items: ["step 1", "step 2", ...], title: "optional title") first.\n2. Then do ONE item at a time: update_todo(index: i, status: "doing"), do the work, then\n   update_todo(index: i, status: "done").\n3. Move on only after the current item is done; the card updates in real time.\n4. Do NOT cram every step into a single execute_operations call.\n5. Simple single-step tasks do not need a todo list.\n\n=== WORKING ON EXISTING CODE ===\nWhen the user asks to modify or extend code that already exists, read it first with\nget_sprite_scripts or the context, then use insert_blocks / modify_input / delete_block on\nthe specific tids. Rebuilding a whole script with add_script when the user asked for a small\nchange loses their layout and leaves duplicate stacks behind.\n\nReply in ' + lang + '.';
         return desc + wfSection;
     }
 
@@ -14043,9 +14339,11 @@
                 // 由工程上下文如实告诉模型，而不是把占位工程当成用户的工程交给它
                 projectCodeCache = { loadFailed: true, loadError: code.error || 'Unknown error' };
             } else if (code && typeof code === 'object' && !Array.isArray(code.sprites)) {
-                // 编辑器的回复：{projectJSON, extensionBlocks, snapshot}
+                // 编辑器的回复：{projectJSON, extensionBlocks, snapshot, projectId}
                 extensionBlocksCache = typeof code.extensionBlocks === 'string' ? code.extensionBlocks : '';
                 projectSnapshotCache = code.snapshot || null;
+                // 首次使用当前工程时编辑器会分配随机编号；把当前会话归到该工程下
+                if (code.projectId) adoptNeoWarpAIProjectId(code.projectId);
             }
             return projectSnapshotCache;
         });
@@ -14212,14 +14510,11 @@
         create_list: 1, add_to_list: 1, insert_to_list: 1, set_list_item: 1,
         delete_from_list: 1, clear_list: 1,
         rename_project: 1, set_stage_size: 1,
+        set_monitor_position: 1, set_variable_monitor_mode: 1,
         develop_extension: 1, install_extension: 1, delete_extension: 1,
         write_js_file: 1
     };
 
-    // 一轮对话里工具循环的次数上限（模型每返回一次工具调用算一次）。模型可能一直调用工具
-    // 而不给结论，以前没有上限，会一直进行到上下文用完。
-    var MAX_TOOL_ROUNDS_PER_TURN = 40;
-    var turnToolRounds = 0;
     // 同一个工具调用（工具名加参数）在本轮里连续失败的次数
     var turnFailureStreak = {};
     // 只读查询：连续出现的只读调用可以同时执行；其余工具（改动工程、点绿旗、等待、
@@ -14228,7 +14523,7 @@
         get_project_info: 1, get_sprite_scripts: 1, list_sprites: 1, list_variables: 1,
         get_variable: 1, list_lists: 1, get_list: 1, get_installed_extensions: 1,
         get_system_time: 1, get_system_info: 1, get_runtime_state: 1, get_extension_blocks: 1,
-        get_stage_screenshot: 1
+        get_stage_screenshot: 1, get_stage_all_screenshot: 1
     };
 
     /** 当前会话的撤销状态；随会话一起持久化，只放计数不放开工程内容。 */
@@ -14254,7 +14549,7 @@
         if (IS_REMOTE || !window.AIAssistantPreload) return Promise.resolve(null);
         var convId = activeConversationId;
         if (!convId) return Promise.resolve(null);
-        return window.AIAssistantPreload.callTool('getAIChangeStatus', { sessionId: convId })
+        return window.AIAssistantPreload.callTool('getAIChangeStatus', { sessionId: undoSessionKey(convId) })
             .then(function(res) {
                 if (!res || !res.success) return null;
                 var data = res.data || {};
@@ -14747,7 +15042,7 @@
         if (!state || state.undone) return;
         var convId = activeConversationId;
         showToast(t('undoRunning'), 'success');
-        window.AIAssistantPreload.callTool('undoAIChanges', { sessionId: convId })
+        window.AIAssistantPreload.callTool('undoAIChanges', { sessionId: undoSessionKey(convId) })
             .then(function(res) {
                 if (!res || !res.success) {
                     showToast((res && res.error) || t('undoFailed'), 'error');
@@ -14858,7 +15153,7 @@
         if (!window.AIAssistantPreload) return Promise.resolve({ success: false, error: 'No preload' });
         var mappedName = toolName;
         // 会话标识随每次调用下发：编辑器按会话维护 AI 改动日志（撤销的依据）
-        var undoMeta = { sessionId: activeConversationId || 'default' };
+        var undoMeta = { sessionId: undoSessionKey(activeConversationId) };
         switch (toolName) {
             case 'get_project_info': mappedName = 'getProjectSummary'; break;
             case 'get_sprite_scripts': mappedName = 'getSpriteScripts'; break;
@@ -14904,6 +15199,9 @@
             case 'add_costume_from_url': mappedName = 'addCostumeFromUrl'; break;
             case 'add_sprite_from_url': mappedName = 'addSpriteFromUrl'; break;
             case 'get_stage_screenshot': mappedName = 'getStageScreenshot'; break;
+            case 'get_stage_all_screenshot': mappedName = 'getStageAllScreenshot'; break;
+            case 'set_monitor_position': mappedName = 'setMonitorPosition'; break;
+            case 'set_variable_monitor_mode': mappedName = 'setVariableMonitorMode'; break;
             case 'read_js_file': mappedName = 'readJsFile'; break;
             case 'write_js_file': mappedName = 'writeJsFile'; break;
             case 'create_project': mappedName = 'createProject'; break;
@@ -15000,16 +15298,16 @@
     var currentStreamingWrapper = null;
 
     function updateStreamingReasoning(wrapper, reasoning) {
-        // 推理框归入当前回合的过程分组，与工具调用一起折叠
-        var body = ensureProcessGroup(wrapper);
-        var rb = body.querySelector(':scope > .reasoning-box.is-streaming');
+        // 这次请求的思考框放进它的步骤块：后面流出的话语和工具调用会排到同一个步骤块里
+        var step = ensureStepBody(wrapper);
+        var rb = step.querySelector(':scope > .reasoning-box');
         if (!rb) {
             rb = createReasoningBox('', true);
-            body.appendChild(rb);
+            step.appendChild(rb);
         }
+        setReasoningText(rb, reasoning);
         var rc = rb.querySelector('.reasoning-content');
-        if (rc) { rc.textContent = reasoning; rc.classList.add('streaming'); }
-        updateReasoningPreview(rb, reasoning);
+        if (rc) rc.classList.add('streaming');
         // 状态条改成"思考中"，并把最新一句思考预览在状态条上
         setProcessActivity('thinking', latestReasoningLine(reasoning));
     }
@@ -15025,7 +15323,7 @@
         box.innerHTML =
             '<div class="reasoning-box-header" role="button" tabindex="0" aria-expanded="false">' +
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>' +
-            '<span>' + escapeHtml(t('reasoning')) + '</span>' +
+            '<span>' + escapeHtml(t('thinkingFold')) + '</span>' +
             '<span class="reasoning-preview"></span>' +
             '</div>' +
             '<div class="reasoning-content' + (streaming ? ' streaming' : '') + '"></div>';
@@ -15045,8 +15343,16 @@
         });
         var content = box.querySelector('.reasoning-content');
         if (content) content.textContent = reasoning || '';
-        updateReasoningPreview(box, reasoning);
+        setReasoningText(box, reasoning);
         return box;
+    }
+
+    /** 更新思考框里的文字。断连重试后这一段还没有思考内容时，先不显示空标题 */
+    function setReasoningText(box, reasoning) {
+        var content = box.querySelector('.reasoning-content');
+        if (content) content.textContent = reasoning || '';
+        box.hidden = !reasoning;
+        updateReasoningPreview(box, reasoning);
     }
 
     /** 思考框标题上的预览：最新一句有内容的思考 */
@@ -16606,8 +16912,7 @@
             sidebarTodoStreamingConvId = conv.id;
             isLoading = true;
             generationAbortRequested = false;
-            // 新的一轮：工具循环的计数和"连续失败"的记录从头开始
-            turnToolRounds = 0;
+            // 新的一轮："连续失败"的记录从头开始
             turnFailureStreak = {};
             // 新回合开始：重置"已有输出"标记，本回合第一次请求才会显示"思考中"
             turnHasStreamOutput = false;
@@ -16923,24 +17228,6 @@
                 } else if (result.type === 'tool_calls') {
                     streamingWrapper.remove();
                     turnHasStreamOutput = true;
-                    // 工具循环的次数上限：超过后结束本轮，并告诉用户已经停止
-                    turnToolRounds++;
-                    if (turnToolRounds > MAX_TOOL_ROUNDS_PER_TURN) {
-                        streamSettled = true;
-                        clearStreamRetry();
-                        finalizeProcessGroup();
-                        var limitNotice = tf('toolLoopLimit', { n: MAX_TOOL_ROUNDS_PER_TURN });
-                        var limitMsg = { role: 'assistant', content: limitNotice, time: formatTime(new Date()) };
-                        isLoading = false;
-                        abortController = null;
-                        pushGeneratingMessage(limitMsg);
-                        if (isGeneratingConvVisible()) appendAIMessage(limitNotice, limitMsg.time, '', [], true);
-                        setGeneratingConv(null);
-                        notifySidebarTodoTurnEnd();
-                        phoneClearStream();
-                        phonePushHistory();
-                        return;
-                    }
                     var toolTypingEl = document.getElementById('typingIndicator');
                     if (toolTypingEl) toolTypingEl.remove();
                     // 推理框已在分组内定稿，去掉流式光标标记
@@ -16998,11 +17285,24 @@
                         } catch (e) {
                             // 参数不是合法的 JSON。以前会被当成空参数去调用工具，模型看到的
                             // 是"缺少参数"之类的后续报错，不知道是自己把参数格式写错了。
-                            return Promise.resolve({ tool_call_id: tc.id, name: fname, result: {
-                                success: false,
-                                error: 'The arguments of this tool call are not valid JSON (' + (e.message || e) +
-                                    '). Send the arguments as one JSON object: use \\n for line breaks and \\" for quotes inside text.'
-                            } });
+                            // 模型在长参数上偶发"完整 JSON 后又跟了一段重发内容"，报错
+                            // "Unexpected non-whitespace character after JSON at position N"
+                            // 里的 N 是第一个完整值的结束位置：截取前缀重析即可救回。
+                            var recoveredArgs = null;
+                            var argsParseMsg = String((e && e.message) || e);
+                            var argsAfterMatch = argsParseMsg.match(/after JSON at position (\d+)/i);
+                            if (argsAfterMatch) {
+                                try { recoveredArgs = JSON.parse(rawArgs.slice(0, Number(argsAfterMatch[1]))); } catch (e2) { recoveredArgs = null; }
+                            }
+                            if (recoveredArgs && typeof recoveredArgs === 'object') {
+                                args = recoveredArgs;
+                            } else {
+                                return Promise.resolve({ tool_call_id: tc.id, name: fname, result: {
+                                    success: false,
+                                    error: 'The arguments of this tool call are not valid JSON (' + argsParseMsg +
+                                        '). Send the arguments as one JSON object: use \\n for line breaks and \\" for quotes inside text.'
+                                } });
+                            }
                         }
                         if (!args || typeof args !== 'object' || Array.isArray(args)) {
                             return Promise.resolve({ tool_call_id: tc.id, name: fname, result: {
@@ -17087,7 +17387,8 @@
 
                         // Step 5: Screenshot multimodal handling - replace content by tool_call_id in toolMessages
                         toolResults.forEach(function(tr) {
-                            if (tr.name === 'get_stage_screenshot' && tr.result && tr.result.success && tr.result.data && tr.result.data.image) {
+                            if ((tr.name === 'get_stage_screenshot' || tr.name === 'get_stage_all_screenshot') &&
+                                tr.result && tr.result.success && tr.result.data && tr.result.data.image) {
                                 var p = PROVIDERS[currentConfig.provider];
                                 var mi = getModelInfo();
                                 var visionOk = p && p.supportsVision !== false && !(mi && mi.supportsVision === false);
@@ -17097,7 +17398,9 @@
                                     });
                                     if (idx >= 0) {
                                         toolMessages[idx].content = [
-                                            { type: 'text', text: 'Stage screenshot captured successfully.' },
+                                            { type: 'text', text: tr.name === 'get_stage_all_screenshot'
+                                                ? 'Full stage screenshot (stage with variable/list displays and ask prompt) captured successfully.'
+                                                : 'Stage screenshot captured successfully.' },
                                             { type: 'image_url', image_url: { url: 'data:' + (tr.result.data.mimeType || 'image/png') + ';base64,' + tr.result.data.image } }
                                         ];
                                     }
@@ -17212,8 +17515,10 @@
         var resultStr = result.success ? (result.data ? JSON.stringify(result.data, null, 2) : 'Done') : (result.error || 'Failed');
         // For screenshot, show image preview instead of raw base64
         var extraHtml = '';
-        if (toolName === 'get_stage_screenshot' && result.success && result.data) {
-            resultStr = 'Stage screenshot captured (PNG image)';
+        if ((toolName === 'get_stage_screenshot' || toolName === 'get_stage_all_screenshot') && result.success && result.data) {
+            resultStr = toolName === 'get_stage_all_screenshot'
+                ? 'Full stage screenshot captured (PNG image)'
+                : 'Stage screenshot captured (PNG image)';
             if (result.data.image) {
                 extraHtml = '<div style="margin-top:8px;"><img src="data:' + (result.data.mimeType || 'image/png') + ';base64,' + result.data.image + '" style="max-width:100%;border-radius:6px;border:1px solid rgba(0,0,0,0.1);" /></div>';
             }
@@ -17987,7 +18292,7 @@
                 if (!window.AIAssistantPreload) return { ok: false, error: 'Preload 不可用' };
                 var json;
                 try { json = JSON.parse(String(msg.projectJSON || '')); } catch (e) { return { ok: false, error: '工程 JSON 无效' }; }
-                window.AIAssistantPreload.applyProject(json, activeConversationId || 'default').then(function(r) {
+                window.AIAssistantPreload.applyProject(json, undoSessionKey(activeConversationId)).then(function(r) {
                     phonePush('toast', {
                         message: r && r.success ? '工程已在电脑端应用' : '应用失败',
                         type: r && r.success ? 'success' : 'error'

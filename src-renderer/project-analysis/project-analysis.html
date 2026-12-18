@@ -1,39 +1,58 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>项目分析</title>
     <style>
+        /* 主题确定之前先使用这组中性色：页面底色保持透明，
+           露出主进程按全局主题设置的窗口底色，避免深色模式下开窗时闪白。 */
         :root {
-            --bg: #fbfbfd;
-            --card: #f3f4f8;
-            --card-deep: #eceef4;
-            --track: #e6e8ef;
+            --bg: transparent;
+            --card: transparent;
+            --card-deep: transparent;
+            --track: rgba(128, 128, 138, 0.35);
             --text: #1c1c1e;
             --text-2: #71757e;
-            --text-3: #9a9ea8;
+            --text-3: #8e8e93;
             --accent: #0a84ff;
-            --warn: #ff9500;
-            --good: #34c759;
-            --separator: rgba(60, 60, 67, 0.10);
             --radius: 14px;
             --radius-sm: 10px;
             --transition: 0.25s cubic-bezier(0.25, 0.1, 0.25, 1);
         }
 
-        [data-theme="dark"] {
+        html[data-theme="light"] {
+            --bg: #fbfbfd;
+            --card: #f3f4f8;
+            --card-deep: #e8eaf1;
+            --track: #dcdee7;
+            --text: #1c1c1e;
+            --text-2: #5c5c63;
+            --text-3: #6b6b72;
+            --accent: #0a84ff;
+            --accent-soft: rgba(10, 132, 255, 0.10);
+            --accent-track: rgba(10, 132, 255, 0.18);
+            --scroll-thumb: #c7c7cc;
+            --scroll-thumb-hover: #aeaeb2;
+            --tip-bg: rgba(28, 28, 30, 0.82);
+            --tip-text: #ffffff;
+        }
+
+        html[data-theme="dark"] {
             --bg: #000000;
             --card: #1c1c1e;
             --card-deep: #2a2a2c;
             --track: #3a3a3c;
             --text: #f5f5f7;
-            --text-2: #98989d;
-            --text-3: #6b6b70;
+            --text-2: #a9a9ae;
+            --text-3: #8a8a90;
             --accent: #0a84ff;
-            --warn: #ff9500;
-            --good: #34c759;
-            --separator: rgba(84, 84, 88, 0.55);
+            --accent-soft: rgba(10, 132, 255, 0.16);
+            --accent-track: rgba(10, 132, 255, 0.24);
+            --scroll-thumb: #48484a;
+            --scroll-thumb-hover: #5a5a5c;
+            --tip-bg: #3a3a3c;
+            --tip-text: #f5f5f7;
         }
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -43,28 +62,38 @@
             background: var(--bg);
             color: var(--text);
             min-height: 100vh;
-            -webkit-user-select: none;
-            user-select: none;
-            transition: background var(--transition), color var(--transition);
             -webkit-font-smoothing: antialiased;
             -moz-osx-font-smoothing: grayscale;
+            transition: background var(--transition), color var(--transition);
         }
 
-        .loading-state {
+        /* 滚动条跟随主题 */
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb {
+            background: var(--scroll-thumb);
+            border: 2px solid transparent;
+            border-radius: 6px;
+            background-clip: padding-box;
+        }
+        ::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); }
+
+        .loading-state,
+        .error-state {
             position: fixed;
             inset: 0;
             display: flex;
             flex-direction: column;
             align-items: center;
             justify-content: center;
-            gap: 16px;
+            gap: 14px;
             color: var(--text-3);
             font-size: 13px;
         }
 
         .spinner {
-            width: 32px;
-            height: 32px;
+            width: 30px;
+            height: 30px;
             border: 3px solid var(--track);
             border-top-color: var(--accent);
             border-radius: 50%;
@@ -73,21 +102,10 @@
 
         @keyframes spin { to { transform: rotate(360deg); } }
 
-        .error-state {
-            position: fixed;
-            inset: 0;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 12px;
-            color: var(--text-3);
-            font-size: 13px;
-        }
         .error-state svg {
             width: 40px;
             height: 40px;
-            opacity: 0.4;
+            opacity: 0.45;
         }
 
         .report {
@@ -97,64 +115,97 @@
             display: flex;
             flex-direction: column;
             gap: 14px;
+            /* 报告内容允许选中复制，图表与按钮除外 */
+            -webkit-user-select: text;
+            user-select: text;
         }
+        .report svg,
+        .report img,
+        .report button {
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        .report img { -webkit-user-drag: none; }
 
         .card {
             background: var(--card);
             border-radius: var(--radius);
             padding: 18px 20px;
+            min-width: 0;
         }
+
+        .icon { display: block; flex-shrink: 0; }
 
         /* ---------- 报告头部 ---------- */
         .head-card {
             display: flex;
-            align-items: flex-start;
-            gap: 14px;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            padding: 20px 22px;
         }
-        .head-main { flex: 1; min-width: 0; padding-top: 2px; }
+        .head-main { flex: 1; min-width: 0; }
         .head-title {
-            font-size: 22px;
+            font-size: 24px;
             font-weight: 700;
-            letter-spacing: -0.5px;
+            letter-spacing: -0.6px;
             line-height: 1.2;
             word-break: break-word;
         }
         .head-meta {
-            margin-top: 5px;
-            font-size: 12.5px;
-            color: var(--text-2);
-            letter-spacing: -0.1px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 10px;
         }
+        .chip {
+            display: inline-flex;
+            align-items: center;
+            height: 22px;
+            padding: 0 9px;
+            border-radius: 11px;
+            background: var(--card-deep);
+            color: var(--text-2);
+            font-size: 12px;
+            letter-spacing: -0.1px;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .chip b { font-weight: 600; color: var(--text); }
         .head-right {
             display: flex;
-            align-items: flex-start;
-            gap: 12px;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 8px;
             flex-shrink: 0;
-            padding-top: 2px;
         }
         .head-info {
-            text-align: right;
-            font-size: 11.5px;
-            line-height: 1.6;
+            font-size: 12px;
             color: var(--text-3);
             white-space: nowrap;
+            font-variant-numeric: tabular-nums;
         }
         .export-btn {
-            width: 32px;
-            height: 32px;
-            border: none;
-            border-radius: 9px;
-            background: var(--card-deep);
-            color: var(--accent);
-            cursor: pointer;
-            display: flex;
+            display: inline-flex;
             align-items: center;
             justify-content: center;
-            transition: all var(--transition);
-            flex-shrink: 0;
+            gap: 6px;
+            height: 34px;
+            padding: 0 14px 0 12px;
+            border: none;
+            border-radius: 10px;
+            background: var(--accent);
+            color: #ffffff;
+            font-family: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background var(--transition), transform var(--transition), opacity var(--transition);
         }
-        .export-btn:hover { background: var(--track); }
-        .export-btn:active { transform: scale(0.92); opacity: 0.7; }
+        .export-btn:hover:not(:disabled) { background: #2b96ff; }
+        .export-btn:active:not(:disabled) { transform: scale(0.97); }
+        .export-btn:disabled { opacity: 0.55; cursor: default; }
 
         /* ---------- 统计卡片 ---------- */
         .stats {
@@ -163,40 +214,52 @@
             gap: 12px;
         }
         .tile {
-            background: var(--card);
-            border-radius: var(--radius);
-            padding: 14px 16px 12px;
             display: flex;
             flex-direction: column;
-            gap: 3px;
             min-width: 0;
+            min-height: 116px;
+            padding: 14px 16px 13px;
+            border-radius: var(--radius);
+            background: var(--card);
+        }
+        .tile-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            min-height: 18px;
         }
         .tile-label {
-            font-size: 12px;
+            font-size: 12.5px;
             color: var(--text-2);
             letter-spacing: -0.1px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .tile-value {
+            margin-top: 6px;
             font-size: 27px;
             font-weight: 700;
             letter-spacing: -0.6px;
-            color: var(--accent);
             line-height: 1.15;
+            color: var(--text);
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
         }
+        .tile-value .unit,
         .tile-value .den {
             font-size: 15px;
             font-weight: 600;
-            color: var(--text-3);
             letter-spacing: 0;
+            color: var(--text-3);
         }
-        .tile-value .den-unit { font-size: 15px; font-weight: 600; }
+        .tile-value .unit { margin-left: 3px; }
         .mini-bar {
             height: 5px;
+            margin-top: 9px;
             border-radius: 3px;
             background: var(--track);
-            margin: 6px 0 2px;
             overflow: hidden;
         }
         .mini-bar i {
@@ -205,21 +268,52 @@
             border-radius: 3px;
             background: var(--accent);
         }
+        /* 说明文字固定贴底，同一行卡片即使有的带进度条也对得齐 */
         .tile-sub {
-            font-size: 11px;
+            margin-top: auto;
+            padding-top: 9px;
+            font-size: 11.5px;
             color: var(--text-3);
             letter-spacing: -0.1px;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
+        /* 数值为 0 时弱化，让非零指标更醒目 */
+        .tile.is-zero .tile-value { color: var(--text-3); }
+        /* 总分是整份报告的结论，单独强调 */
+        .tile.is-primary { background: var(--accent-soft); }
+        .tile.is-primary .tile-label,
+        .tile.is-primary .tile-value { color: var(--accent); }
+        .tile.is-primary .mini-bar { background: var(--accent-track); }
+        .tile.is-primary .badge {
+            display: inline-flex;
+            align-items: center;
+            height: 20px;
+            padding: 0 8px;
+            border-radius: 10px;
+            background: var(--accent);
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.1px;
+        }
 
         /* ---------- 区块标题 ---------- */
+        .sec-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 4px 12px;
+            margin-bottom: 14px;
+            min-height: 20px;
+        }
         .sec-title {
             display: flex;
             align-items: baseline;
             gap: 8px;
-            margin-bottom: 12px;
+            min-width: 0;
         }
         .sec-title::before {
             content: '';
@@ -234,40 +328,103 @@
             font-size: 15px;
             font-weight: 700;
             letter-spacing: -0.2px;
+            white-space: nowrap;
         }
         .sec-title span {
             font-size: 12px;
             color: var(--text-3);
             letter-spacing: -0.1px;
-        }
-        .sec-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 12px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .sec-note {
-            font-size: 11.5px;
-            color: var(--text-3);
+            font-size: 12px;
+            color: var(--text-2);
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
         }
 
+        /* 悬停提示浮层 */
+        .chart-tip {
+            position: fixed;
+            z-index: 10;
+            left: 0;
+            top: 0;
+            padding: 5px 9px;
+            border-radius: 8px;
+            background: var(--tip-bg);
+            color: var(--tip-text);
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            pointer-events: none;
+            opacity: 0;
+            transform: translate(-50%, calc(-100% - 12px));
+            transition: opacity 0.12s;
+        }
+        .chart-tip.is-on { opacity: 1; }
+        .chart-tip.is-below { transform: translate(-50%, 14px); }
+
+        /* ---------- 空状态 ---------- */
+        .empty {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 22px 16px;
+            text-align: center;
+            border-radius: var(--radius-sm);
+            background: var(--card-deep);
+        }
+        .empty .icon { margin-bottom: 10px; }
+        .empty-title {
+            font-size: 13.5px;
+            font-weight: 600;
+            color: var(--text-2);
+        }
+        .empty-desc {
+            margin-top: 3px;
+            font-size: 12px;
+            line-height: 1.5;
+            color: var(--text-3);
+        }
+
         /* ---------- 图表通用 ---------- */
         .chart-svg { width: 100%; height: auto; display: block; }
-        .bubble-legend {
-            margin-top: 8px;
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: center;
-            gap: 6px 16px;
+        .grid-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 14px;
         }
-        .bubble-legend .item {
+        .legend-item {
             display: flex;
             align-items: center;
-            gap: 5px;
-            font-size: 11.5px;
+            gap: 7px;
+            font-size: 12.5px;
+            min-width: 0;
+        }
+        .legend-item .name {
+            flex: 1;
+            min-width: 0;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
             color: var(--text-2);
+        }
+        .legend-item .pct {
+            min-width: 40px;
+            text-align: right;
+            font-size: 11.5px;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+        }
+        .legend-item .count {
+            min-width: 16px;
+            text-align: right;
+            font-weight: 600;
+            color: var(--text);
+            font-variant-numeric: tabular-nums;
         }
         .dot {
             width: 9px;
@@ -276,77 +433,86 @@
             flex-shrink: 0;
         }
 
-        .grid-2 {
-            display: grid;
-            grid-template-columns: 1.08fr 0.92fr;
-            gap: 14px;
+        /* ---------- 分布趋势气泡图 ---------- */
+        .bubble-legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 18px;
+            margin-top: 10px;
         }
-        .grid-2 .card { min-width: 0; }
+        .bubble-legend .legend-item { font-size: 12px; }
 
-        /* ---------- 环形图 ---------- */
+        /* ---------- 能力雷达图 ---------- */
+        .radar-wrap {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+        .radar-svg { width: 254px; height: auto; flex-shrink: 0; display: block; }
+        .dim-list {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 9px;
+        }
+        .dim-row {
+            display: grid;
+            grid-template-columns: 30px 1fr 12px;
+            align-items: center;
+            gap: 10px;
+            font-size: 12.5px;
+        }
+        .dim-row .name { color: var(--text-2); white-space: nowrap; }
+        .dim-row .score {
+            text-align: right;
+            font-weight: 600;
+            color: var(--text);
+            font-variant-numeric: tabular-nums;
+        }
+        .meter { display: flex; gap: 3px; }
+        .meter i {
+            flex: 1;
+            height: 6px;
+            border-radius: 3px;
+            background: var(--track);
+        }
+        .meter i.on { background: var(--accent); }
+
+        /* ---------- 代码基因环图 ---------- */
         .donut-wrap {
             display: flex;
             align-items: center;
-            gap: 18px;
+            gap: 20px;
         }
-        .donut-box {
-            width: 196px;
-            height: 196px;
-            flex-shrink: 0;
-        }
+        .donut-svg { width: 168px; height: 168px; flex-shrink: 0; display: block; }
         .donut-legend {
             flex: 1;
             min-width: 0;
             display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 5px 16px;
+            grid-template-columns: 1fr;
+            align-content: center;
+            gap: 4px 14px;
         }
-        .donut-legend .item {
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            font-size: 12.5px;
-            min-width: 0;
-        }
-        .donut-legend .name {
-            flex: 1;
-            min-width: 0;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            color: var(--text-2);
-        }
-        .donut-legend .count {
-            font-weight: 600;
-            font-variant-numeric: tabular-nums;
-            color: var(--text);
-        }
-
-        /* ---------- 条形排行 ---------- */
-        .top10-empty,
-        .ext-empty {
-            color: var(--text-3);
-            font-size: 13px;
-            padding: 14px 0 8px;
-            text-align: center;
-        }
+        /* 类别较多时排成两列，避免图例比环图高出一大截 */
+        .donut-legend.is-two-col { grid-template-columns: 1fr 1fr; gap: 4px 12px; }
 
         /* ---------- 资源构成 ---------- */
         .res-stack {
             display: flex;
-            height: 14px;
-            border-radius: 7px;
+            height: 12px;
+            border-radius: 6px;
             overflow: hidden;
             background: var(--track);
-            margin-bottom: 14px;
+            margin-bottom: 10px;
         }
         .res-stack i { display: block; height: 100%; }
         .res-row {
             display: grid;
-            grid-template-columns: minmax(64px, 92px) 84px 46px 1fr;
-            gap: 12px;
+            grid-template-columns: max-content 78px 46px 1fr;
+            gap: 10px;
             align-items: center;
-            padding: 5px 0;
+            padding: 6px 0;
             font-size: 12.5px;
         }
         .res-row .name { color: var(--text-2); white-space: nowrap; }
@@ -354,9 +520,9 @@
         .res-row .pct {
             text-align: right;
             font-variant-numeric: tabular-nums;
-            color: var(--text);
             white-space: nowrap;
         }
+        .res-row .val { color: var(--text); font-weight: 600; }
         .res-row .pct { color: var(--text-3); font-size: 11.5px; }
         .res-bar {
             height: 8px;
@@ -373,46 +539,45 @@
         /* ---------- json 构成 ---------- */
         .json-row {
             display: grid;
-            grid-template-columns: minmax(190px, 230px) 1fr 108px;
-            gap: 14px;
+            grid-template-columns: 1fr auto;
             align-items: center;
-            padding: 6px 0;
+            gap: 3px 14px;
+            padding: 8px 0;
         }
+        .json-row + .json-row { border-top: 1px solid var(--track); }
         .json-row .name {
             font-size: 13px;
             font-weight: 600;
             letter-spacing: -0.1px;
         }
         .json-row .desc {
-            font-size: 11px;
+            font-size: 11.5px;
             color: var(--text-3);
-            margin-top: 2px;
+            margin-top: 1px;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
         .json-row .right {
             text-align: right;
-            font-size: 11.5px;
-            color: var(--text-2);
+            font-size: 12.5px;
+            color: var(--text-3);
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
         }
         .json-row .right b {
+            font-size: 13px;
             font-weight: 600;
             color: var(--text);
         }
+        .json-row .res-bar { grid-column: 1 / -1; margin-top: 5px; }
 
         /* ---------- 拓展资源 ---------- */
-        .ext-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 7px 28px;
-        }
         .ext-item {
             display: flex;
             align-items: center;
             gap: 8px;
+            padding: 6px 0;
             font-size: 13px;
             min-width: 0;
         }
@@ -433,24 +598,23 @@
         .ext-item .use b { color: var(--text); font-weight: 600; }
 
         /* ---------- 建议 ---------- */
+        .advice-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
         .advice-row {
             display: flex;
+            align-items: flex-start;
             gap: 10px;
-            padding: 5px 0;
-            font-size: 13px;
+            padding: 9px 12px;
+            border-radius: var(--radius-sm);
+            background: var(--card-deep);
+            font-size: 12.5px;
             line-height: 1.55;
             letter-spacing: -0.1px;
         }
-        .advice-row i {
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            margin-top: 6px;
-            flex-shrink: 0;
-        }
-        .advice-row.info i { background: var(--accent); }
-        .advice-row.warn i { background: var(--warn); }
-        .advice-row.ok i { background: var(--good); }
+        .advice-row .icon { margin-top: 1px; }
 
         @media (max-width: 900px) {
             .stats { grid-template-columns: repeat(2, 1fr); }
@@ -459,10 +623,17 @@
         @media (max-width: 640px) {
             .report { padding: 16px 14px 24px; }
             .head-card { flex-wrap: wrap; }
-            .ext-grid { grid-template-columns: 1fr; }
-            .json-row { grid-template-columns: 1fr 90px; }
-            .json-row .bar-col { display: none; }
-            .res-row { grid-template-columns: 64px 72px 42px 1fr; gap: 8px; }
+            .head-right {
+                flex-direction: row-reverse;
+                align-items: center;
+                justify-content: space-between;
+                width: 100%;
+            }
+            .export-btn { width: 36px; padding: 0; }
+            .export-btn span { display: none; }
+            .radar-wrap,
+            .donut-wrap { flex-wrap: wrap; justify-content: center; }
+            .res-row { grid-template-columns: 70px 72px 42px 1fr; gap: 8px; }
         }
     </style>
 </head>
@@ -478,18 +649,17 @@
         <div class="card head-card" id="headCard">
             <div class="head-main">
                 <div class="head-title" id="headTitle">-</div>
-                <div class="head-meta" id="headMeta">-</div>
+                <div class="head-meta" id="headMeta"></div>
             </div>
             <div class="head-right">
-                <div class="head-info">
-                    <div id="headTime">-</div>
-                </div>
-                <button class="export-btn" id="exportBtn" title="导出为图片">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <div class="head-info" id="headTime">-</div>
+                <button class="export-btn" id="exportBtn" data-html2canvas-ignore="true" title="导出为图片">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"></path>
                         <polyline points="7 10 12 15 17 10"></polyline>
                         <line x1="12" y1="15" x2="12" y2="3"></line>
                     </svg>
+                    <span>导出图片</span>
                 </button>
             </div>
         </div>
@@ -499,65 +669,91 @@
 
         <!-- 代码分布趋势 -->
         <div class="card">
-            <div class="sec-title"><b>代码分布趋势</b><span>(X: 概念理解难度 Y: 外观展示 ← 算法搭建)</span></div>
-            <svg id="bubbleChart" class="chart-svg" viewBox="0 0 920 272" preserveAspectRatio="xMidYMid meet"></svg>
-            <div class="bubble-legend" id="bubbleLegend"></div>
+            <div class="sec-head">
+                <div class="sec-title"><b>代码分布趋势</b><span>每个气泡代表一种积木，大小为使用次数</span></div>
+            </div>
+            <div id="bubbleBody">
+                <svg id="bubbleChart" class="chart-svg" viewBox="0 0 920 250" preserveAspectRatio="xMidYMid meet"></svg>
+                <div class="bubble-legend" id="bubbleLegend"></div>
+            </div>
+            <div id="bubbleEmpty"></div>
         </div>
 
         <div class="grid-2">
             <!-- 能力雷达图 -->
             <div class="card">
-                <div class="sec-title"><b>核心能力</b><span>0 – 3 分 / 维度</span></div>
-                <svg id="radarChart" class="chart-svg" viewBox="0 0 320 302" preserveAspectRatio="xMidYMid meet"></svg>
+                <div class="sec-head">
+                    <div class="sec-title"><b>核心能力</b><span>0 – 3 分 / 维度</span></div>
+                </div>
+                <div class="radar-wrap" id="radarBody">
+                    <svg id="radarChart" class="radar-svg" viewBox="0 0 260 228" preserveAspectRatio="xMidYMid meet"></svg>
+                    <div class="dim-list" id="dimList"></div>
+                </div>
+                <div id="radarEmpty"></div>
             </div>
             <!-- 代码基因组成 -->
             <div class="card">
-                <div class="sec-title"><b>代码基因组成</b><span>按积木类别</span></div>
-                <div class="donut-wrap">
-                    <svg id="donutChart" class="donut-box" viewBox="0 0 200 200"></svg>
+                <div class="sec-head">
+                    <div class="sec-title"><b>代码基因组成</b><span>按积木类别</span></div>
+                </div>
+                <div class="donut-wrap" id="donutBody">
+                    <svg id="donutChart" class="donut-svg" viewBox="0 0 200 200"></svg>
                     <div class="donut-legend" id="donutLegend"></div>
                 </div>
+                <div id="donutEmpty"></div>
             </div>
         </div>
 
         <!-- 积木使用频次 Top 10 -->
         <div class="card">
-            <div class="sec-title"><b>积木使用频次 Top 10</b><span>使用次数最多的积木</span></div>
-            <svg id="top10Chart" class="chart-svg" viewBox="0 0 920 336" preserveAspectRatio="xMidYMid meet"></svg>
-        </div>
-
-        <!-- 资源构成 -->
-        <div class="card">
             <div class="sec-head">
-                <div class="sec-title" style="margin:0;"><b>资源构成</b></div>
-                <div class="sec-note" id="resTotal">-</div>
+                <div class="sec-title"><b>积木使用频次 Top 10</b><span>使用次数最多的积木</span></div>
             </div>
-            <div class="res-stack" id="resStack"></div>
-            <div id="resRows"></div>
+            <div id="top10Body">
+                <svg id="top10Chart" class="chart-svg" viewBox="0 0 920 344" preserveAspectRatio="xMidYMid meet"></svg>
+            </div>
+            <div id="top10Empty"></div>
         </div>
 
-        <!-- project.json 内部构成 -->
-        <div class="card">
-            <div class="sec-head">
-                <div class="sec-title" style="margin:0;"><b>project.json 内部构成 (未压缩)</b></div>
-                <div class="sec-note" id="jsonTotal">-</div>
+        <div class="grid-2">
+            <!-- 资源构成 -->
+            <div class="card">
+                <div class="sec-head">
+                    <div class="sec-title"><b>资源构成</b></div>
+                    <div class="sec-note" id="resTotal">-</div>
+                </div>
+                <div class="res-stack" id="resStack"></div>
+                <div id="resRows"></div>
             </div>
-            <div id="jsonRows"></div>
+
+            <!-- project.json 内部构成 -->
+            <div class="card">
+                <div class="sec-head">
+                    <div class="sec-title"><b>project.json 内部构成</b><span>(未压缩)</span></div>
+                    <div class="sec-note" id="jsonTotal">-</div>
+                </div>
+                <div id="jsonRows"></div>
+            </div>
         </div>
 
-        <!-- 拓展资源 -->
-        <div class="card">
-            <div class="sec-head">
-                <div class="sec-title" style="margin:0;"><b>拓展资源 (按使用量)</b></div>
-                <div class="sec-note" id="extTotal">-</div>
+        <div class="grid-2">
+            <!-- 拓展资源 -->
+            <div class="card">
+                <div class="sec-head">
+                    <div class="sec-title"><b>拓展资源</b><span>(按使用量)</span></div>
+                    <div class="sec-note" id="extTotal">-</div>
+                </div>
+                <div id="extRows"></div>
             </div>
-            <div id="extRows"></div>
-        </div>
 
-        <!-- 确定性建议 -->
-        <div class="card">
-            <div class="sec-title"><b>确定性建议</b><span>由当前数据直接推导</span></div>
-            <div id="adviceRows"></div>
+            <!-- 确定性建议 -->
+            <div class="card">
+                <div class="sec-head">
+                    <div class="sec-title"><b>确定性建议</b><span>由当前数据直接推导</span></div>
+                    <div class="sec-note" id="adviceTotal"></div>
+                </div>
+                <div class="advice-list" id="adviceRows"></div>
+            </div>
         </div>
     </div>
 
@@ -627,12 +823,14 @@
         function chartColors() {
             var dark = theme === 'dark';
             return {
-                grid: dark ? '#3a3a3c' : '#e4e6ee',
-                tick: dark ? '#8d8d94' : '#98989d',
+                grid: dark ? '#38383a' : '#e0e2ea',
+                band: dark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(0, 0, 0, 0.022)',
+                tick: cssVar('--text-3'),
                 axis: dark ? '#c4c7cf' : '#3f434b',
-                label: dark ? '#98989d' : '#797e88',
-                ring: dark ? '#333338' : '#dfe1e9',
-                empty: dark ? '#2c2c2e' : '#dcdde3'
+                label: cssVar('--text-2'),
+                ring: dark ? '#333338' : '#d9dbe4',
+                text: cssVar('--text'),
+                card: cssVar('--card')
             };
         }
 
@@ -822,13 +1020,32 @@
             if (lastStats) renderAll(lastStats);
         }
 
+        function systemTheme() {
+            return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+        }
+
+        // 返回的 Promise 在主题确定后 resolve，首次渲染会等它，避免先用错主题画一遍再闪一下
         function initTheme() {
-            if (window.ProjectAnalysisPreload) {
-                window.ProjectAnalysisPreload.getTheme().then(function(t) { applyTheme(t); }).catch(function(){});
-                window.ProjectAnalysisPreload.onThemeChanged(function(data) {
+            return new Promise(function(resolve) {
+                var preload = window.ProjectAnalysisPreload;
+                if (!preload || !preload.getTheme) {
+                    applyTheme(systemTheme());
+                    resolve();
+                    return;
+                }
+                preload.onThemeChanged(function(data) {
                     applyTheme((data && data.theme) || 'light');
                 });
-            }
+                var settled = false;
+                function finish(t) {
+                    if (settled) return;
+                    settled = true;
+                    applyTheme(t);
+                    resolve();
+                }
+                preload.getTheme().then(function(t) { finish(t); }).catch(function() { finish(systemTheme()); });
+                setTimeout(function() { finish(systemTheme()); }, 4000);
+            });
         }
 
         /* ================= 统计计算 ================= */
@@ -1121,44 +1338,115 @@
             return stats;
         }
 
+        /* ================= 渲染：通用 ================= */
+
+        var ICONS = {
+            blocks: '<rect x="4" y="14" width="7.2" height="6" rx="1.6"></rect><rect x="12.8" y="14" width="7.2" height="6" rx="1.6"></rect><rect x="8.4" y="4" width="7.2" height="6" rx="1.6"></rect>',
+            sprite: '<rect x="8.5" y="8.5" width="11" height="11" rx="3"></rect><path d="M15.5 4.5h-8a3 3 0 0 0-3 3v8"></path>',
+            custom: '<rect x="3" y="7.5" width="18" height="9" rx="4.5"></rect><path d="M12 10.5v3M10.5 12h3"></path>',
+            ext: '<path d="M19.4 7.9c0 .3.1.6.4.9l1.5 1.5c.5.5.7 1.1.7 1.7s-.2 1.2-.7 1.7l-1.6 1.6c-.2.2-.5.3-.8.3-.5-.1-.8-.5-1-.9a2.5 2.5 0 1 0-3.2 3.2c.4.2.9.5 1 1 0 .3-.1.6-.3.8l-1.6 1.6c-.5.5-1.1.7-1.7.7s-1.2-.2-1.7-.7l-1.6-1.6c-.2-.2-.6-.3-.9-.3-.5.1-.8.5-1 1a2.5 2.5 0 1 1-3.2-3.2c.5-.2.9-.5 1-1 0-.3-.1-.6-.3-.9l-1.6-1.6c-.5-.5-.7-1.1-.7-1.7s.2-1.2.7-1.7l1.5-1.5c.2-.2.6-.4.9-.3.5.1.9.5 1.1 1a2.5 2.5 0 1 0 3.2-3.2c-.5-.2-.9-.6-1-1.1 0-.3.1-.7.3-.9l1.5-1.5c.5-.5 1.1-.7 1.7-.7s1.2.2 1.7.7l1.6 1.6c.2.2.6.3.9.3.5-.1.8-.5 1-1a2.5 2.5 0 1 1 3.2 3.2c-.5.2-.9.5-1 1z"></path>',
+            data: '<rect x="4" y="4" width="16" height="16" rx="4"></rect><path d="M8 9h8M8 12.5h8M8 16h5"></path>',
+            size: '<path d="M13.5 3.5H7a2.5 2.5 0 0 0-2.5 2.5v12A2.5 2.5 0 0 0 7 20.5h10a2.5 2.5 0 0 0 2.5-2.5V9z"></path><path d="M13.5 3.5V9h6"></path>',
+            asset: '<rect x="3" y="5" width="18" height="14" rx="3"></rect><circle cx="8.5" cy="10" r="1.5"></circle><path d="m21 15.5-4.8-4.8L7 20"></path>',
+            score: '<circle cx="12" cy="9" r="5.5"></circle><path d="m8.7 13.4-1.5 7.6 4.8-2.9 4.8 2.9-1.5-7.6"></path>'
+        };
+
+        function cssVar(name) {
+            return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+        }
+
+        // 图标用 <img> + SVG data URL，而不是内联 <svg>：html2canvas 导出时内联 SVG 的每个子节点
+        // 都要单独克隆并复制样式，十几个图标就会让导出慢上近一秒。颜色因此必须写进 SVG 源码里。
+        function iconImage(svg, size) {
+            return '<img class="icon" alt="" width="' + size + '" height="' + size +
+                '" src="data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) + '">';
+        }
+
+        function icon(name, color, size) {
+            // 固有尺寸取显示尺寸的 2 倍，导出 2 倍图时仍然清晰
+            return iconImage('<svg xmlns="http://www.w3.org/2000/svg" width="' + (size * 2) + '" height="' + (size * 2) +
+                '" viewBox="0 0 24 24" fill="none" stroke="' + color +
+                '" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>', size);
+        }
+
+        // 图表与图例的悬停提示：元素只带 data-tip 属性，文字显示在一个公共浮层里。
+        // 不用 SVG 的 <title> 子节点，是因为每个 SVG 子节点都会拖慢导出。
+        function initTips() {
+            var tip = document.createElement('div');
+            tip.className = 'chart-tip';
+            tip.setAttribute('aria-hidden', 'true');
+            document.body.appendChild(tip);
+            document.addEventListener('mousemove', function(event) {
+                var target = event.target;
+                var anchor = (target && target.closest) ? target.closest('[data-tip]') : null;
+                if (!anchor) {
+                    tip.classList.remove('is-on');
+                    return;
+                }
+                tip.textContent = anchor.getAttribute('data-tip');
+                tip.style.left = event.clientX + 'px';
+                tip.style.top = event.clientY + 'px';
+                // 上方空间不够时翻到指针下方
+                tip.classList.toggle('is-below', event.clientY < 56);
+                tip.classList.add('is-on');
+            });
+            document.documentElement.addEventListener('mouseleave', function() { tip.classList.remove('is-on'); });
+        }
+
+        function emptyState(title, desc) {
+            return '<div class="empty">' + icon('blocks', cssVar('--text-3'), 30) +
+                '<div class="empty-title">' + escapeHtml(title) + '</div>' +
+                '<div class="empty-desc">' + escapeHtml(desc) + '</div></div>';
+        }
+
+        // 没有数据时收起图表，换成一段占位说明
+        function toggleEmpty(bodyId, emptyId, isEmpty, title, desc) {
+            var body = el(bodyId);
+            var empty = el(emptyId);
+            body.style.display = isEmpty ? 'none' : '';
+            empty.style.display = isEmpty ? '' : 'none';
+            if (isEmpty) empty.innerHTML = emptyState(title, desc);
+        }
+
+        function formatTime(date) {
+            var pad = function(n) { return String(n).padStart(2, '0'); };
+            return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+                ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+        }
+
+        // "3.7 KB" 拆成数值与单位，单位弱化显示
+        function sizeValue(bytes) {
+            var match = fmtBytes(bytes).match(/^([\d.]+)\s*(.*)$/);
+            if (!match) return escapeHtml(fmtBytes(bytes));
+            return escapeHtml(match[1]) +
+                (match[2] ? '<span class="unit">' + escapeHtml(match[2]) + '</span>' : '');
+        }
+
         /* ================= 渲染：头部与指标 ================= */
 
         function renderHeader(stats) {
             el('headTitle').textContent = stats.projectTitle;
 
-            var metaParts = ['NeoWarp', fmtBytes(stats.sizes.projectSize),
-                stats.targetsCount + ' 个目标', stats.blockAll + ' 个积木'];
-            el('headMeta').textContent = metaParts.join(' · ');
+            el('headMeta').innerHTML =
+                '<span class="chip">NeoWarp</span>' +
+                '<span class="chip"><b>' + fmtBytes(stats.sizes.projectSize) + '</b></span>' +
+                '<span class="chip"><b>' + stats.targetsCount + '</b> 个目标</span>' +
+                '<span class="chip"><b>' + stats.blockAll + '</b> 个积木</span>';
 
-            var now = new Date();
-            var pad = function(n) { return String(n).padStart(2, '0'); };
-            el('headTime').textContent = '生成于 ' + now.getFullYear() + '-' + pad(now.getMonth() + 1) +
-                '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+            el('headTime').textContent = '生成于 ' + formatTime(stats.generatedAt);
         }
 
         function statTile(option) {
             var tile = document.createElement('div');
-            tile.className = 'tile';
-            var label = document.createElement('div');
-            label.className = 'tile-label';
-            label.textContent = option.label;
-            tile.appendChild(label);
-            var value = document.createElement('div');
-            value.className = 'tile-value';
-            value.innerHTML = option.value;
-            tile.appendChild(value);
-            if (option.progress != null) {
-                var bar = document.createElement('div');
-                bar.className = 'mini-bar';
-                var fill = document.createElement('i');
-                fill.style.width = Math.max(0, Math.min(100, option.progress)) + '%';
-                bar.appendChild(fill);
-                tile.appendChild(bar);
-            }
-            var sub = document.createElement('div');
-            sub.className = 'tile-sub';
-            sub.textContent = option.sub;
-            tile.appendChild(sub);
+            tile.className = 'tile' + (option.primary ? ' is-primary' : '') + (option.zero ? ' is-zero' : '');
+            tile.innerHTML =
+                '<div class="tile-top"><div class="tile-label">' + escapeHtml(option.label) + '</div>' +
+                    icon(option.icon, cssVar(option.primary ? '--accent' : '--text-3'), 18) + '</div>' +
+                '<div class="tile-value">' + option.value + '</div>' +
+                (option.progress != null ?
+                    '<div class="mini-bar"><i style="width:' +
+                    Math.max(0, Math.min(100, option.progress)).toFixed(1) + '%"></i></div>' : '') +
+                '<div class="tile-sub">' + option.sub + '</div>';
             return tile;
         }
 
@@ -1168,56 +1456,74 @@
 
             grid.appendChild(statTile({
                 label: '积木总数',
+                icon: 'blocks',
                 value: stats.blockAll,
+                zero: stats.blockAll === 0,
                 progress: stats.blockAll > 0 ? (stats.blockReal / stats.blockAll) * 100 : 0,
                 sub: '有效 ' + stats.blockReal + ' · 隐藏 ' + stats.blockShadow
             }));
 
             grid.appendChild(statTile({
                 label: '角色数量',
+                icon: 'sprite',
                 value: stats.spriteCount,
+                zero: stats.spriteCount === 0,
                 sub: '舞台 ' + (stats.targetsCount - stats.spriteCount) + ' · 造型 ' + stats.costumeCount
             }));
 
             var customTotal = stats.defsCount + stats.callsCount;
             grid.appendChild(statTile({
                 label: '自定义积木',
+                icon: 'custom',
                 value: customTotal,
+                zero: customTotal === 0,
                 sub: customTotal > 0 ? ('定义 ' + stats.defsCount + ' · 调用 ' + stats.callsCount) : '未使用自定义积木'
             }));
 
             var extBlockCount = 0;
             Object.keys(stats.extCounts).forEach(function(seg) { extBlockCount += stats.extCounts[seg]; });
+            var extCount = Object.keys(stats.extCounts).length;
             grid.appendChild(statTile({
                 label: '拓展数量',
-                value: Object.keys(stats.extCounts).length,
+                icon: 'ext',
+                value: extCount,
+                zero: extCount === 0,
                 sub: '拓展积木 ' + extBlockCount + ' 个'
             }));
 
+            var dataCount = stats.varCount + stats.listCount;
             grid.appendChild(statTile({
                 label: '变量 / 列表',
-                value: stats.varCount + stats.listCount,
+                icon: 'data',
+                value: dataCount,
+                zero: dataCount === 0,
                 sub: '变量 ' + stats.varCount + ' · 列表 ' + stats.listCount
             }));
 
             grid.appendChild(statTile({
                 label: '工程大小',
-                value: fmtBytes(stats.sizes.projectSize),
+                icon: 'size',
+                value: sizeValue(stats.sizes.projectSize),
+                zero: stats.sizes.projectSize === 0,
                 sub: '代码 + 素材(压缩估算)'
             }));
 
             grid.appendChild(statTile({
                 label: '资源占用',
-                value: fmtBytes(stats.sizes.assetTotal),
+                icon: 'asset',
+                value: sizeValue(stats.sizes.assetTotal),
+                zero: stats.sizes.assetTotal === 0,
                 progress: stats.sizes.projectSize > 0 ? (stats.sizes.assetTotal / stats.sizes.projectSize) * 100 : 0,
                 sub: '造型 + 音频'
             }));
 
             grid.appendChild(statTile({
                 label: '计算思维总分',
+                icon: 'score',
+                primary: true,
                 value: stats.dsTotal + '<span class="den"> / 21</span>',
                 progress: (stats.dsTotal / 21) * 100,
-                sub: proficiencyText(stats.dsTotal)
+                sub: '<span class="badge">' + proficiencyText(stats.dsTotal) + '</span>'
             }));
         }
 
@@ -1225,17 +1531,38 @@
 
         function renderBubble(stats) {
             var svg = el('bubbleChart');
-            svg.innerHTML = '';
             var colors = chartColors();
             var entries = stats.bubbles;
 
-            var x0 = 46, x1 = 896;
+            if (entries.length === 0) {
+                toggleEmpty('bubbleBody', 'bubbleEmpty', true, '暂无积木', '在编辑器中添加积木后，重新打开项目分析即可查看');
+                return;
+            }
+            toggleEmpty('bubbleBody', 'bubbleEmpty', false);
+            svg.innerHTML = '';
+
+            var x0 = 56, x1 = 896;
+            var top = 4, bottom = 188;
             var bandW = (x1 - x0) / 4;
             var rows = [
-                { label: '外观', y: 42 },
-                { label: '平衡', y: 108 },
-                { label: '算法', y: 174 }
+                { label: '外观', y: 40 },
+                { label: '平衡', y: 102 },
+                { label: '算法', y: 164 }
             ];
+
+            // 交替底色标出 4 个难度区间
+            for (var b = 1; b < 4; b += 2) {
+                svg.appendChild(svgNode('rect', {
+                    x: (x0 + b * bandW).toFixed(1), y: top, width: bandW.toFixed(1), height: bottom - top,
+                    fill: colors.band
+                }));
+            }
+            for (var s = 1; s < 4; s++) {
+                svg.appendChild(svgNode('line', {
+                    x1: (x0 + s * bandW).toFixed(1), y1: top, x2: (x0 + s * bandW).toFixed(1), y2: bottom,
+                    stroke: colors.grid, 'stroke-width': 1
+                }));
+            }
 
             rows.forEach(function(row) {
                 svg.appendChild(svgNode('line', {
@@ -1243,7 +1570,7 @@
                     stroke: colors.grid, 'stroke-width': 1
                 }));
                 var text = svgNode('text', {
-                    x: x0 - 10, y: row.y + 4, 'text-anchor': 'end',
+                    x: x0 - 14, y: row.y + 4, 'text-anchor': 'end',
                     'font-size': 12, fill: colors.label
                 });
                 text.textContent = row.label;
@@ -1253,7 +1580,7 @@
             var ticks = ['基础', '初级', '中级', '高级'];
             ticks.forEach(function(tick, index) {
                 var text = svgNode('text', {
-                    x: x0 + (index + 0.5) * bandW, y: 212, 'text-anchor': 'middle',
+                    x: (x0 + (index + 0.5) * bandW).toFixed(1), y: bottom + 24, 'text-anchor': 'middle',
                     'font-size': 12, fill: colors.tick
                 });
                 text.textContent = tick;
@@ -1261,21 +1588,11 @@
             });
 
             var axis = svgNode('text', {
-                x: (x0 + x1) / 2, y: 240, 'text-anchor': 'middle',
+                x: (x0 + x1) / 2, y: bottom + 50, 'text-anchor': 'middle',
                 'font-size': 12.5, 'font-weight': 600, fill: colors.axis
             });
             axis.textContent = '概念理解难度 →';
             svg.appendChild(axis);
-
-            if (entries.length === 0) {
-                var empty = svgNode('text', {
-                    x: (x0 + x1) / 2, y: 112, 'text-anchor': 'middle',
-                    'font-size': 13, fill: colors.label
-                });
-                empty.textContent = '暂无积木';
-                svg.appendChild(empty);
-                return;
-            }
 
             var maxCount = entries[0].count;
             entries.forEach(function(entry) {
@@ -1285,11 +1602,15 @@
                 var jy = hash01(entry.op + '#y');
                 var x = x0 + (band + 0.10 + jx * 0.80) * bandW;
                 var y = rows[rowIndex].y + (jy - 0.5) * 46;
-                var r = 3 + Math.sqrt(entry.count / maxCount) * 11;
-                svg.appendChild(svgNode('circle', {
+                // 气泡先按用量从大到小画，小的叠在上面；描一圈卡片底色，重叠时也能分清
+                var r = 4 + Math.sqrt(entry.count / maxCount) * 10;
+                var circle = svgNode('circle', {
                     cx: x.toFixed(1), cy: y.toFixed(1), r: r.toFixed(1),
-                    fill: entry.color, 'fill-opacity': 0.72
-                }));
+                    fill: entry.color, 'fill-opacity': 0.86,
+                    stroke: colors.card, 'stroke-width': 1.5,
+                    'data-tip': entry.name + ' · ' + opcodeName(entry.op) + '：' + entry.count + ' 次'
+                });
+                svg.appendChild(circle);
             });
 
             // 图例：核心类别在前，拓展跟后
@@ -1303,21 +1624,26 @@
                     items.push({ name: entry.name, color: entry.color });
                 }
             });
-            var html = items.slice(0, 12).map(function(item) {
-                return '<div class="item"><div class="dot" style="background:' + item.color + '"></div>' +
-                    '<span>' + escapeHtml(item.name) + '</span></div>';
+            legend.innerHTML = items.slice(0, 12).map(function(item) {
+                return '<div class="legend-item"><div class="dot" style="background:' + item.color + '"></div>' +
+                    '<span class="name">' + escapeHtml(item.name) + '</span></div>';
             }).join('');
-            legend.innerHTML = html;
         }
 
         /* ================= 渲染：能力雷达图 ================= */
 
         function renderRadar(stats) {
             var svg = el('radarChart');
-            svg.innerHTML = '';
             var colors = chartColors();
 
-            var cx = 160, cy = 152, R = 100;
+            if (stats.bubbles.length === 0) {
+                toggleEmpty('radarBody', 'radarEmpty', true, '暂无能力数据', '添加积木后，这里会显示 7 个维度的掌握程度');
+                return;
+            }
+            toggleEmpty('radarBody', 'radarEmpty', false);
+            svg.innerHTML = '';
+
+            var cx = 130, cy = 110, R = 84;
             function point(angle, radius) {
                 var rad = angle * Math.PI / 180;
                 return [cx + radius * Math.cos(rad), cy + radius * Math.sin(rad)];
@@ -1325,8 +1651,7 @@
             function ringPolygon(level) {
                 var pts = [];
                 DS_DIMS.forEach(function(label, index) {
-                    var angle = -90 + index * (360 / DS_DIMS.length);
-                    var p = point(angle, R * level / 3);
+                    var p = point(-90 + index * (360 / DS_DIMS.length), R * level / 3);
                     pts.push(p[0].toFixed(1) + ',' + p[1].toFixed(1));
                 });
                 svg.appendChild(svgNode('polygon', {
@@ -1337,8 +1662,7 @@
             ringPolygon(1); ringPolygon(2); ringPolygon(3);
 
             DS_DIMS.forEach(function(label, index) {
-                var angle = -90 + index * (360 / DS_DIMS.length);
-                var p = point(angle, R);
+                var p = point(-90 + index * (360 / DS_DIMS.length), R);
                 svg.appendChild(svgNode('line', {
                     x1: cx, y1: cy, x2: p[0].toFixed(1), y2: p[1].toFixed(1),
                     stroke: colors.ring, 'stroke-width': 1
@@ -1347,106 +1671,134 @@
 
             var dataPts = [];
             stats.dsScores.forEach(function(score, index) {
-                var angle = -90 + index * (360 / DS_DIMS.length);
-                var p = point(angle, R * score / 3);
+                var p = point(-90 + index * (360 / DS_DIMS.length), R * score / 3);
                 dataPts.push(p[0].toFixed(1) + ',' + p[1].toFixed(1));
-                if (score > 0) {
-                    svg.appendChild(svgNode('circle', {
-                        cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: 3.2,
-                        fill: '#0a84ff'
-                    }));
-                }
             });
             svg.appendChild(svgNode('polygon', {
                 points: dataPts.join(' '),
                 fill: 'rgba(10,132,255,0.16)', stroke: '#0a84ff',
                 'stroke-width': 2, 'stroke-linejoin': 'round'
             }));
+            stats.dsScores.forEach(function(score, index) {
+                if (score === 0) return;
+                var p = point(-90 + index * (360 / DS_DIMS.length), R * score / 3);
+                svg.appendChild(svgNode('circle', {
+                    cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: 3.4,
+                    fill: '#0a84ff', stroke: colors.card, 'stroke-width': 1.5
+                }));
+            });
 
             DS_DIMS.forEach(function(label, index) {
-                var angle = -90 + index * (360 / DS_DIMS.length);
-                var rad = angle * Math.PI / 180;
+                var rad = (-90 + index * (360 / DS_DIMS.length)) * Math.PI / 180;
                 var cosV = Math.cos(rad), sinV = Math.sin(rad);
-                var lx = cx + (R + 20) * cosV;
-                var ly = cy + (R + 20) * sinV;
+                var lx = cx + (R + 16) * cosV;
+                var ly = cy + (R + 16) * sinV;
                 var anchor = cosV > 0.3 ? 'start' : (cosV < -0.3 ? 'end' : 'middle');
                 var dy = sinV > 0.3 ? 10 : (sinV < -0.3 ? 2 : 4);
                 var text = svgNode('text', {
                     x: lx.toFixed(1), y: (ly + dy).toFixed(1), 'text-anchor': anchor,
-                    'font-size': 12.5, 'font-weight': 600, fill: colors.axis
+                    'font-size': 11.5, 'font-weight': 600, fill: colors.axis
                 });
                 text.textContent = label;
                 svg.appendChild(text);
             });
+
+            // 每个维度三格量表，比单看多边形更容易读出具体等级
+            el('dimList').innerHTML = DS_DIMS.map(function(label, index) {
+                var score = stats.dsScores[index];
+                var meter = [0, 1, 2].map(function(i) {
+                    return '<i' + (i < score ? ' class="on"' : '') + '></i>';
+                }).join('');
+                return '<div class="dim-row"><span class="name">' + label + '</span>' +
+                    '<span class="meter">' + meter + '</span>' +
+                    '<span class="score">' + score + '</span></div>';
+            }).join('');
         }
 
         /* ================= 渲染：代码基因环图 ================= */
 
         function renderDonut(stats) {
             var svg = el('donutChart');
-            svg.innerHTML = '';
             var legend = el('donutLegend');
+            var colors = chartColors();
 
             var slices = stats.donutSlices;
             var total = stats.blockReal;
 
-            legend.innerHTML = slices.map(function(slice) {
-                return '<div class="item">' +
-                    '<div class="dot" style="background:' + slice.color + '"></div>' +
-                    '<span class="name">' + escapeHtml(slice.name) + '</span>' +
-                    '<span class="count">' + slice.count + '</span>' +
-                    '</div>';
-            }).join('');
-
-            var cx = 100, cy = 100, r = 72, sw = 26;
             if (total <= 0 || slices.length === 0) {
-                svg.appendChild(svgNode('circle', {
-                    cx: cx, cy: cy, r: r, fill: 'none',
-                    stroke: chartColors().empty, 'stroke-width': sw
-                }));
+                toggleEmpty('donutBody', 'donutEmpty', true, '暂无积木', '添加积木后，这里会显示各类别积木的占比');
                 return;
             }
+            toggleEmpty('donutBody', 'donutEmpty', false);
+            svg.innerHTML = '';
 
+            var cx = 100, cy = 100, r = 72, sw = 24;
             var circumference = 2 * Math.PI * r;
-            var cumulativeAngle = 0;
+            // 相邻扇区之间留一道缝，类别多时也分得清
+            var gap = slices.length > 1 ? 3 : 0;
+            var offset = 0;
             slices.forEach(function(slice) {
-                var fraction = slice.count / total;
-                if (fraction <= 0) return;
-                var dash = fraction * circumference;
-                var rotate = (cumulativeAngle / circumference) * 360;
+                var dash = (slice.count / total) * circumference;
+                var arc = Math.max(0.5, dash - gap);
                 svg.appendChild(svgNode('circle', {
                     cx: cx, cy: cy, r: r, fill: 'none',
                     stroke: slice.color, 'stroke-width': sw,
-                    'stroke-dasharray': dash.toFixed(2) + ' ' + (circumference - dash).toFixed(2),
-                    transform: 'rotate(' + rotate.toFixed(2) + ' ' + cx + ' ' + cy + ')'
+                    'stroke-dasharray': arc.toFixed(2) + ' ' + (circumference - arc).toFixed(2),
+                    transform: 'rotate(' + (-90 + ((offset + gap / 2) / circumference) * 360).toFixed(2) +
+                        ' ' + cx + ' ' + cy + ')'
                 }));
-                cumulativeAngle += dash;
+                offset += dash;
             });
+
+            // 环心显示有效积木总数
+            var number = svgNode('text', {
+                x: cx, y: cy + 6, 'text-anchor': 'middle',
+                'font-size': 30, 'font-weight': 700, fill: colors.text
+            });
+            number.textContent = total;
+            svg.appendChild(number);
+            var caption = svgNode('text', {
+                x: cx, y: cy + 26, 'text-anchor': 'middle',
+                'font-size': 11, fill: colors.tick
+            });
+            caption.textContent = '有效积木';
+            svg.appendChild(caption);
+
+            var twoCol = slices.length > 8;
+            legend.className = 'donut-legend' + (twoCol ? ' is-two-col' : '');
+            legend.innerHTML = slices.map(function(slice) {
+                var pct = fmtPct(slice.count, total);
+                return '<div class="legend-item" data-tip="' + escapeHtml(slice.name) + '：' + pct + '">' +
+                    '<div class="dot" style="background:' + slice.color + '"></div>' +
+                    '<span class="name">' + escapeHtml(slice.name) + '</span>' +
+                    (twoCol ? '' : '<span class="pct">' + pct + '</span>') +
+                    '<span class="count">' + slice.count + '</span>' +
+                    '</div>';
+            }).join('');
         }
 
         /* ================= 渲染：Top 10 条形图 ================= */
 
         function renderTop10(stats) {
             var svg = el('top10Chart');
-            svg.innerHTML = '';
             var colors = chartColors();
             var rows = stats.top10;
 
             if (rows.length === 0) {
-                var empty = svgNode('text', {
-                    x: 460, y: 120, 'text-anchor': 'middle', 'font-size': 13, fill: colors.label
-                });
-                empty.textContent = '暂无积木';
-                svg.appendChild(empty);
+                toggleEmpty('top10Body', 'top10Empty', true, '暂无积木', '添加积木后，这里会列出使用次数最多的 10 种积木');
                 return;
             }
+            toggleEmpty('top10Body', 'top10Empty', false);
+            svg.innerHTML = '';
 
             var labelW = 128;
             var x0 = labelW + 14;
-            var x1 = 852;
+            var x1 = 838;
+            var valueX = 896;
             var rowH = 30;
             var barH = 16;
             var plotH = rows.length * rowH;
+            svg.setAttribute('viewBox', '0 0 920 ' + (plotH + 44));
 
             var maxCount = rows[0].count;
             var niceMax = niceStep(maxCount);
@@ -1456,7 +1808,7 @@
                 var tickValue = step * t;
                 var tx = x0 + (tickValue / niceMax) * (x1 - x0);
                 svg.appendChild(svgNode('line', {
-                    x1: tx.toFixed(1), y1: 4, x2: tx.toFixed(1), y2: plotH + 12,
+                    x1: tx.toFixed(1), y1: 6, x2: tx.toFixed(1), y2: plotH + 10,
                     stroke: colors.grid, 'stroke-width': 1
                 }));
                 var tick = svgNode('text', {
@@ -1468,7 +1820,7 @@
             }
 
             rows.forEach(function(row, index) {
-                var y = index * rowH + 6;
+                var y = index * rowH + 7;
                 var label = svgNode('text', {
                     x: x0 - 14, y: y + barH / 2 + 4, 'text-anchor': 'end',
                     'font-size': 12, fill: colors.label
@@ -1477,14 +1829,16 @@
                 svg.appendChild(label);
 
                 var barW = Math.max(2, (row.count / niceMax) * (x1 - x0));
-                svg.appendChild(svgNode('rect', {
+                var bar = svgNode('rect', {
                     x: x0, y: y.toFixed(1), width: barW.toFixed(1), height: barH,
-                    rx: barH / 2, ry: barH / 2, fill: row.color, 'fill-opacity': 0.92
-                }));
+                    rx: barH / 2, ry: barH / 2, fill: row.color,
+                    'data-tip': row.name + '：' + row.count + ' 次'
+                });
+                svg.appendChild(bar);
 
                 var value = svgNode('text', {
-                    x: 904, y: y + barH / 2 + 4, 'text-anchor': 'end',
-                    'font-size': 11.5, fill: colors.tick
+                    x: valueX, y: y + barH / 2 + 4, 'text-anchor': 'end',
+                    'font-size': 12, 'font-weight': 600, fill: colors.text
                 });
                 value.textContent = row.count;
                 svg.appendChild(value);
@@ -1516,16 +1870,16 @@
                 stack.appendChild(piece);
             });
 
-            var rowsHtml = segments.map(function(seg) {
+            el('resRows').innerHTML = segments.map(function(seg) {
+                var pct = total > 0 ? Math.min(100, (seg.value / total) * 100) : 0;
                 return '<div class="res-row">' +
                     '<span class="name">' + seg.name + '</span>' +
                     '<span class="val">' + fmtBytes(seg.value) + '</span>' +
                     '<span class="pct">' + fmtPct(seg.value, total) + '</span>' +
                     '<span class="res-bar"><i style="background:' + seg.color +
-                    ';width:' + (total > 0 ? Math.min(100, (seg.value / total) * 100) : 0).toFixed(1) + '%"></i></span>' +
+                    ';width:' + pct.toFixed(1) + '%"></i></span>' +
                     '</div>';
             }).join('');
-            el('resRows').innerHTML = rowsHtml;
         }
 
         /* ================= 渲染：project.json 内部构成 ================= */
@@ -1560,8 +1914,8 @@
                 var pct = total > 0 ? (row.value / total) * 100 : 0;
                 return '<div class="json-row">' +
                     '<div><div class="name">' + row.name + '</div><div class="desc">' + escapeHtml(row.desc) + '</div></div>' +
-                    '<div class="res-bar bar-col"><i style="background:' + row.color + ';width:' + Math.min(100, pct).toFixed(1) + '%"></i></div>' +
                     '<div class="right"><b>' + fmtBytes(row.value) + '</b>  ' + fmtPct(row.value, total) + '</div>' +
+                    '<div class="res-bar"><i style="background:' + row.color + ';width:' + Math.min(100, pct).toFixed(1) + '%"></i></div>' +
                     '</div>';
             }).join('');
         }
@@ -1575,7 +1929,7 @@
             el('extTotal').textContent = '共 ' + Object.keys(stats.extCounts).length + ' 个命名空间';
 
             if (extTotal === 0) {
-                container.innerHTML = '<div class="ext-empty">未使用拓展积木</div>';
+                container.innerHTML = emptyState('未使用拓展积木', '添加拓展后，这里会按使用量列出各拓展的积木');
                 return;
             }
 
@@ -1594,6 +1948,17 @@
         }
 
         /* ================= 渲染：确定性建议 ================= */
+
+        function adviceIcon(type) {
+            var color = type === 'warn' ? '#ff9500' : (type === 'ok' ? '#34c759' : '#0a84ff');
+            var tint = type === 'warn' ? 'rgba(255,149,0,0.18)' : (type === 'ok' ? 'rgba(52,199,89,0.18)' : 'rgba(10,132,255,0.18)');
+            var glyph = type === 'ok' ?
+                '<path d="m5.6 9.3 2.3 2.3 4.5-4.8" stroke="' + color + '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>' :
+                '<path d="M9 5.2v4.6" stroke="' + color + '" stroke-width="1.9" stroke-linecap="round"></path>' +
+                '<circle cx="9" cy="12.7" r="1.05" fill="' + color + '"></circle>';
+            return iconImage('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 18 18">' +
+                '<circle cx="9" cy="9" r="9" fill="' + tint + '"></circle>' + glyph + '</svg>', 18);
+        }
 
         function renderAdvice(stats) {
             var rows = [];
@@ -1621,10 +1986,10 @@
                 rows.push({ type: 'ok', text: '未发现确定性问题，项目结构与资源占用处于合理区间。' });
             }
 
-            var colors = { info: 'info', warn: 'warn', ok: 'ok' };
+            el('adviceTotal').textContent = rows.length > 1 ? '共 ' + rows.length + ' 条' : '';
             el('adviceRows').innerHTML = rows.map(function(row) {
-                return '<div class="advice-row ' + colors[row.type] + '"><i></i><span>' +
-                    escapeHtml(row.text) + '</span></div>';
+                return '<div class="advice-row">' + adviceIcon(row.type) +
+                    '<span>' + escapeHtml(row.text) + '</span></div>';
             }).join('');
         }
 
@@ -1661,6 +2026,8 @@
                 var stats = computeStats(project, payload || {});
                 stats.projectTitle = (payload.projectTitle && payload.projectTitle !== 'NeoWarp') ?
                     payload.projectTitle : '未命名项目';
+                // 生成时间只在分析时记一次，之后切换主题重绘不刷新
+                stats.generatedAt = new Date();
                 lastStats = stats;
                 renderAll(stats);
                 hide(el('loadingState'));
@@ -1671,16 +2038,19 @@
         }
 
         function loadData() {
-            if (window.ProjectAnalysisPreload && window.ProjectAnalysisPreload.getProjectData) {
-                window.ProjectAnalysisPreload.getProjectData().then(function(result) {
+            if (!window.ProjectAnalysisPreload || !window.ProjectAnalysisPreload.getProjectData) {
+                setTimeout(function() { showError(); }, 500);
+                return;
+            }
+            // 等主题确定后再出第一帧，避免深色模式下先按浅色画一遍
+            window.ProjectAnalysisPreload.getProjectData().then(function(result) {
+                return themeReady.then(function() {
                     if (result && result.projectJSON) analyzeProject(result);
                     else showError();
-                }).catch(function() {
-                    showError();
                 });
-            } else {
-                setTimeout(function() { showError(); }, 500);
-            }
+            }).catch(function() {
+                showError();
+            });
         }
 
         /* ================= 导出 ================= */
@@ -1688,13 +2058,15 @@
         function initExport() {
             var button = el('exportBtn');
             if (!button) return;
+            var label = button.querySelector('span');
             button.addEventListener('click', function() {
                 var report = el('report');
                 if (!report || report.style.display === 'none') return;
                 if (!window.ProjectAnalysisPreload || !window.html2canvas) return;
+                if (button.disabled) return;
 
                 button.disabled = true;
-                button.style.opacity = '0.5';
+                if (label) label.textContent = '正在导出...';
 
                 window.html2canvas(report, {
                     backgroundColor: getComputedStyle(document.body).backgroundColor,
@@ -1707,14 +2079,15 @@
                     console.error('导出失败', error);
                 }).finally(function() {
                     button.disabled = false;
-                    button.style.opacity = '';
+                    if (label) label.textContent = '导出图片';
                 });
             });
         }
 
-        initTheme();
+        var themeReady = initTheme();
         loadData();
         initExport();
+        initTips();
     })();
     </script>
 </body>

@@ -12,6 +12,7 @@ const EditorWindow = require('./windows/editor');
 const HomeWindow = require('./windows/home');
 const ExtensionEditorWindow = require('./windows/extension-editor');
 const OnboardingWindow = require('./windows/onboarding');
+const ImageEditorWindow = require('./windows/image-editor');
 const {checkForUpdatesOnStartup} = require('./update-checker');
 const {tranlateOrNull} = require('./l10n');
 const migrate = require('./migrate');
@@ -333,6 +334,11 @@ app.whenReady().then(() => {
       ...commandLineOptions.files
     ], commandLineOptions.fullscreen, process.cwd());
 
+    // 上次异常退出（断电 / 进程被杀）时图片编辑器还有未保存的项目：
+    // 这次启动直接把图片编辑器连同中断时的项目一起恢复打开
+    if (ImageEditorWindow.hasPendingRecovery()) {
+      ImageEditorWindow.show();
+    }
     if (AbstractWindow.getAllWindows().length === 0) {
       // No windows were successfully opened. Let's just quit.
       app.quit();

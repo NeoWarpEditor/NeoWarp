@@ -1,6 +1,5 @@
 const {Notification} = require('electron');
 const settings = require('./settings');
-const UpdateWindow = require('./windows/update');
 const packageJSON = require('../package.json');
 const privilegedFetch = require('./fetch');
 const openExternal = require('./open-external');

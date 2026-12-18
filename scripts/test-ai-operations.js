@@ -539,4 +539,29 @@ console.log('--- change summaries ---');
         /"hello" 2/.test(modified.scripts[0].before) && /"hello" 5/.test(modified.scripts[0].script), JSON.stringify(modified));
 }
 
+
+console.log('--- tolerant operations parsing ---');
+{
+    const { vm, target } = makeTarget();
+    // 模型偶发把完整 JSON 数组后跟一段重发内容：第一个完整值应被救回，尾部忽略并给出警告
+    const good = JSON.stringify([{ type: 'add_script', sprite: 'Cat', script: 'event_whenflagclicked\nlooks_say "hi"' }]);
+    const res = runOperations(vm, good + good);
+    check('operations string with trailing duplicated content recovers the first complete value',
+        res.success === true && res.data.applied === 1 && blocksWithOpcode(target, 'looks_say').length === 1,
+        JSON.stringify(res.data));
+    check('the recovery is reported as a warning', Array.isArray(res.data.warnings) &&
+        /extra characters after a complete JSON value/.test(res.data.warnings[0] || ''), JSON.stringify(res.data.warnings));
+
+    const { vm: vm2, target: target2 } = makeTarget();
+    // 双层编码的字符串也要能解开
+    const res2 = runOperations(vm2, JSON.stringify(good));
+    check('double-encoded operations string still applies', res2.success === true &&
+        blocksWithOpcode(target2, 'looks_say').length === 1, JSON.stringify(res2.data));
+
+    // 截断的 JSON 无法救回：报错要明说截断并建议拆小批次
+    const res3 = runOperations(vm2, good.slice(0, good.length - 6));
+    check('truncated operations string fails with a truncation hint', res3.success === false &&
+        /truncated/i.test(res3.error || ''), res3.error);
+}
+
 finish('AI operations');

@@ -318,11 +318,21 @@ class EditorWindow extends ProjectRunningWindow {
     // SOLO 的后台工程宿主（hidden=true）：不显示窗口，不应出现在
     // 扩展编辑器「添加到项目」的项目列表里
     this.isHiddenHost = !!(options && options.hidden);
+    // SOLO 等隐藏工程宿主：页面不可见时 Chromium 会把它的定时器节流到约
+    // 1Hz，VM 的 setInterval 步进循环和舞台出帧都会被压慢（工程像被慢放）。
+    // 隐藏宿主整页没人看，关掉它的后台节流；代价是空闲时每秒多几十次空调度。
+    if (this.isHiddenHost) {
+      this.window.webContents.setBackgroundThrottling(false);
+    }
 
     // NeoWarp: 渲染层上报的标题条实际底色（按深浅主题分别保存）。写入前
     // 按钮覆盖层用下面的硬编码兜底；深浅切换时另一主题的颜色直接复用，
     // 不会闪色。仅读取 title-bar-overlay-color 频道，格式见取值处校验。
     this.overlayColors = {};
+
+    // NeoWarp AI：当前工程的随机编号（渲染层从工程文件的 NeoWarpAI 文件读出，
+    // 首次使用 AI 时生成）。AI 助手窗口据此按工程分开保存聊天记录。
+    this.neowarpAIProjectId = null;
 
     // AI 工具监听就绪信号：渲染层挂好全部 AI 相关监听（ai-tool-call、
     // request-project-json 等）后发来。SOLO 换工程会重开一个隐藏编辑器窗口，
@@ -1018,6 +1028,20 @@ class EditorWindow extends ProjectRunningWindow {
       });
     });
 
+    // NeoWarp AI：渲染层上报当前工程编号（工程加载 / 新建 / 首次使用 AI 分配时）
+    this.ipc.on('editor-neowarp-ai-project-id', (event, id) => {
+      const next = typeof id === 'string' && id.trim() ? id.trim() : null;
+      if (this.neowarpAIProjectId === next) return;
+      this.neowarpAIProjectId = next;
+      // 只通知挂在本编辑器上的 AI 助手窗口（SOLO 是子类，不在精确类列表里）
+      const aiWindows = AbstractWindow.getWindowsByClass(AIAssistantWindow);
+      aiWindows.forEach(w => {
+        if (!w.window.isDestroyed() && w.editorWindow === this) {
+          w.window.webContents.send('ai-project-id-changed', {projectId: next});
+        }
+      });
+    });
+
     this.ipc.on('sprite-library-response', (event, data) => {
       const aiWindows = AbstractWindow.getWindowsByClass(AIAssistantWindow);
       aiWindows.forEach(w => {
@@ -1539,7 +1563,8 @@ class EditorWindow extends ProjectRunningWindow {
   }
 
   applySettings () {
-    this.window.webContents.setBackgroundThrottling(settings.backgroundThrottling);
+    // 隐藏工程宿主始终保持不节流（见构造函数）；其余窗口跟随用户设置
+    this.window.webContents.setBackgroundThrottling(this.isHiddenHost ? false : settings.backgroundThrottling);
   }
 
   enumerateMediaDevices () {

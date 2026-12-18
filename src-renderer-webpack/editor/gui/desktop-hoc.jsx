@@ -20,7 +20,7 @@ import {
   setUsername,
   setProjectError
 } from 'scratch-gui/src/reducers/tw';
-import {setProjectUnchanged} from 'scratch-gui/src/reducers/project-changed';
+import {setProjectChanged, setProjectUnchanged} from 'scratch-gui/src/reducers/project-changed';
 import {
   setViewOnly,
   setFullScreen
@@ -31,6 +31,11 @@ import {detectTheme} from 'scratch-gui/src/lib/themes/themePersistance';
 import {getAutoAddExtensions, addMyExtension, updateMyExtension, getMyExtensionById, generateId} from 'scratch-gui/src/lib/tw-my-extensions';
 import {manuallyTrustExtension} from 'scratch-gui/src/containers/tw-security-manager.jsx';
 import {WrappedFileHandle} from './filesystem-api.js';
+import {
+  computeSoloFrameTarget,
+  shouldCaptureSoloFrame,
+  nextSoloInterval
+} from './solo-stream-policy.js';
 import {setStrings} from '../prompt/prompt.js';
 import {showEncryptedSaveDialog, showPasswordDialog, setStrings as setEncryptedSaveStrings} from '../encrypted-save-dialog/encrypted-save-dialog.js';
 import JSZip from '@turbowarp/jszip';
@@ -97,9 +102,17 @@ function hashCode(str) {
 // NeoWarp: Collaboration — a project's JSON only references costumes, backdrops
 // and sounds by md5. A peer that loads that JSON cannot resolve the host's
 // uploaded assets (they are not on the public asset CDN), so every asset shows
-// up empty. Collaborators therefore exchange the full .sb3 archive, which
-// embeds all assets, base64-encoded inside the existing JSON message.
+// up empty. Collaborators therefore exchange payloads in two tiers:
+// - 'sb3': the full archive, embedding every asset, base64-encoded inside the
+//   existing JSON message. Used when assets change and when a peer joins.
+// - 'json': a plain project snapshot, no zip and no base64. Used for ordinary
+//   edits (code, position, monitors…): every referenced asset has already
+//   traveled to the room earlier, so peers resolve them from assets loaded
+//   locally (tracked by the asset fingerprint below). This keeps per-edit
+//   payloads at a few KB instead of MBs and removes the whole
+//   zip + base64 + IPC round-trip from the editing hot path.
 const COLLAB_PROJECT_FORMAT = 'sb3';
+const COLLAB_JSON_FORMAT = 'json';
 
 const arrayBufferToBase64 = (buffer) => {
   const bytes = new Uint8Array(buffer);
@@ -118,6 +131,78 @@ const base64ToArrayBuffer = (base64) => {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes.buffer;
+};
+
+// md5 asset ids (hex) referenced by a serialized project: costume/backdrop,
+// sound and sb2 text-layer entries. Returns null when the JSON cannot be
+// walked safely, so callers fall back to the conservative full-archive path.
+const collabCollectAssetIds = projectJSON => {
+  const ids = {};
+  let count = 0;
+  try {
+    for (const target of (projectJSON && projectJSON.targets) || []) {
+      if (!target) continue;
+      const items = (target.costumes || []).concat(target.sounds || []);
+      for (const asset of items) {
+        if (!asset) continue;
+        if (asset.assetId) {
+          ids[asset.assetId] = true;
+          count++;
+        } else if (typeof asset.md5 === 'string' && asset.md5) {
+          ids[asset.md5.split('.')[0]] = true;
+          count++;
+        }
+        if (typeof asset.textLayerMD5 === 'string' && asset.textLayerMD5) {
+          ids[asset.textLayerMD5.split('.')[0]] = true;
+          count++;
+        }
+      }
+    }
+  } catch (e) {
+    return null;
+  }
+  return count > 0 ? ids : {};
+};
+
+// True when the fingerprint (assets known to have traveled to the room) covers
+// every asset the project snapshot references.
+const collabAssetIdsCovered = (fingerprint, jsonIds) => {
+  if (!fingerprint || !jsonIds) return false;
+  for (const id of Object.keys(jsonIds)) {
+    if (!Object.prototype.hasOwnProperty.call(fingerprint, id)) return false;
+  }
+  return true;
+};
+
+const collabMergeAssetIds = (fingerprint, jsonIds) => {
+  if (!jsonIds) return fingerprint || null;
+  const merged = Object.assign({}, fingerprint || {});
+  for (const id of Object.keys(jsonIds)) merged[id] = true;
+  return merged;
+};
+
+// A plain JSON snapshot can only be applied incrementally when nothing that
+// forces a full reload changed since the last payload. The receiver decides
+// via collabBuildApplyPlan; this mirrors those conditions on the sender, so a
+// change that would degrade into a bare-JSON full reload (which cannot carry
+// assets) is sent as a full archive instead.
+const collabStageCompatibleForJSON = (lastProject, currentProject) => {
+  if (!lastProject || !currentProject) return false;
+  const stageOf = project => (project.targets || []).find(target => target && target.isStage);
+  const lastStage = stageOf(lastProject);
+  const currentStage = stageOf(currentProject);
+  if (!lastStage || !currentStage) return false;
+  const structural = stageJson => {
+    const copy = collabNormalizeTarget(stageJson, true);
+    delete copy.variables;
+    delete copy.lists;
+    delete copy.broadcasts;
+    return collabStableStringify(copy);
+  };
+  if (structural(lastStage) !== structural(currentStage)) return false;
+  const equal = key => collabStableStringify(currentProject[key] || null) ===
+    collabStableStringify(lastProject[key] || null);
+  return equal('extensionURLs') && equal('customFonts') && equal('extensionStorage');
 };
 
 // ===== Collaboration: incremental project sync helpers =====
@@ -399,8 +484,10 @@ const getStageFrameSize = (renderer) => {
   return {width, height};
 };
 
-// 为分离舞台准备的离屏缓冲区：按分离窗口的尺寸分配，尺寸变化时重新分配
-let stageFrameBuffer = null;
+// 为分离舞台 / SOLO 出帧准备的离屏缓冲区，按 renderer 分槽缓存（SOLO 的隐藏
+// 编辑器和主编辑器的分离舞台可能同时出帧，单槽缓存会让两者互相挤掉对方）；
+// 尺寸变化时重新分配
+const stageFrameBuffers = new Map();
 
 /**
  * 能否把舞台画到离屏缓冲区。这要用到 scratch-render 的几个内部成员；如果将来它的
@@ -419,20 +506,31 @@ const canRenderStageOffscreen = (renderer) => {
     Array.isArray(renderer._backgroundColor4f));
 };
 
-const releaseStageFrameBuffer = () => {
-  if (!stageFrameBuffer) return;
-  const {gl, info} = stageFrameBuffer;
-  gl.deleteFramebuffer(info.framebuffer);
-  gl.deleteTexture(info.attachments[0]);
-  stageFrameBuffer = null;
+const releaseStageFrameBuffer = (renderer) => {
+  const entry = stageFrameBuffers.get(renderer);
+  if (!entry) return;
+  entry.gl.deleteFramebuffer(entry.info.framebuffer);
+  entry.gl.deleteTexture(entry.info.attachments[0]);
+  stageFrameBuffers.delete(renderer);
+};
+
+// 复用的像素读回缓冲。两个出帧方（分离舞台的 IPC、SOLO 的 PNG 编码）都只在
+// 同步路径上立即消费、不持有引用，因此可以按尺寸复用，避免每帧几 MB 的分配。
+// 约定：captureStageFrame* 返回的 pixels 只在下一次出图之前有效。
+let stageFramePixels = null;
+const acquireStageFramePixels = (width, height) => {
+  if (!stageFramePixels || stageFramePixels.length !== width * height * 4) {
+    stageFramePixels = new Uint8Array(width * height * 4);
+  }
+  return stageFramePixels;
 };
 
 const getStageFrameBuffer = (renderer, width, height) => {
-  if (stageFrameBuffer && (stageFrameBuffer.renderer !== renderer ||
-      stageFrameBuffer.width !== width || stageFrameBuffer.height !== height)) {
-    releaseStageFrameBuffer();
+  const entry = stageFrameBuffers.get(renderer);
+  if (entry && (entry.width !== width || entry.height !== height)) {
+    releaseStageFrameBuffer(renderer);
   }
-  if (!stageFrameBuffer) {
+  if (!stageFrameBuffers.has(renderer)) {
     const gl = renderer.gl;
     const info = renderer.exports.twgl.createFramebufferInfo(gl, [{
       format: gl.RGBA,
@@ -441,9 +539,9 @@ const getStageFrameBuffer = (renderer, width, height) => {
       mag: gl.NEAREST,
       wrap: gl.CLAMP_TO_EDGE
     }], width, height);
-    stageFrameBuffer = {renderer, gl, info, width, height};
+    stageFrameBuffers.set(renderer, {gl, info, width, height});
   }
-  return stageFrameBuffer.info;
+  return stageFrameBuffers.get(renderer).info;
 };
 
 /**
@@ -454,7 +552,7 @@ const getStageFrameBuffer = (renderer, width, height) => {
  * @param {{width: number, height: number}} size 这一帧的像素数
  * @returns {?object} {width, height, pixels, stageWidth, stageHeight}
  */
-const captureStageFrameOffscreen = (vm, size) => {
+const captureStageFrameOffscreen = (vm, size, options) => {
   const renderer = vm.runtime.renderer;
   const gl = renderer.gl;
   const background = renderer._backgroundColor4f;
@@ -467,9 +565,10 @@ const captureStageFrameOffscreen = (vm, size) => {
     gl.clear(gl.COLOR_BUFFER_BIT);
     renderer._drawThese(renderer._drawList, renderer.exports.ShaderManager.DRAW_MODE.default, renderer._projection, {
       framebufferWidth: size.width,
-      framebufferHeight: size.height
+      framebufferHeight: size.height,
+      skipPrivateSkins: !!(options && options.skipPrivateSkins)
     });
-    const pixels = new Uint8Array(size.width * size.height * 4);
+    const pixels = acquireStageFramePixels(size.width, size.height);
     gl.readPixels(0, 0, size.width, size.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     const nativeSize = renderer.getNativeSize();
     return {
@@ -648,15 +747,34 @@ const stopFrameStreaming = () => {
     clearTimeout(frameAnimationId);
     frameAnimationId = null;
   }
+  const renderer = drawCountRenderer;
   stopTrackingStageDraws();
-  releaseStageFrameBuffer();
+  releaseStageFrameBuffer(renderer);
 };
 
 /* ── SOLO 舞台画面流 ──
    与 detach 舞台的流式推送相互独立：SOLO 只要求画面（预览缩略图 + 弹出的
-   舞台窗口），编辑器本体隐藏与否都不影响。帧率取较低值（~8fps），
-   足够看动画效果又不会让隐藏窗口的 CPU 占用明显上升。 */
+   舞台窗口），编辑器本体隐藏与否都不影响。
+
+   出帧策略（纯函数在 solo-stream-policy.js，回归测试 scripts/test-solo-stage-stream.js）：
+   - 分辨率不再跟随隐藏编辑器里舞台画布的 480×360（旧实现 requestSnapshot
+     拿到的就是编辑器画布的位图，放大到舞台窗口后全是像素格），改为按舞台
+     窗口显示区的设备像素离屏出图（上限 1280），没有舞台窗口时按舞台原生分辨率；
+   - 画面没重绘（renderer.draw 计数未变）且分辨率没变时不出帧；
+   - 舞台窗口可见时最快 10fps、最慢 4fps，出帧间隔随出图耗时自适应；
+   - 覆盖层（监视器/提问框）与画面解耦：内容变化才发，不跟随帧率。 */
 let soloQuestion = null; // 当前待回答的提问文本；null 表示没有提问
+let soloVm = null; // 流绑定的 VM（换工程会换实例）
+let soloLastFrame = null; // 上一帧的 {key, draws, time}
+let soloAverageCaptureMs = null; // 最近几次出图（含编码）耗时的滑动平均
+let soloLastOverlaysJSON = null; // 上一次发出的覆盖层序列化，用于变化检测
+const soloStreamMode = {
+  deviceArea: null, // 舞台窗口显示区的设备像素；null = 预览模式
+  force: false // 外部要求立刻出一帧（舞台窗口打开/重新可见）
+};
+let soloEncodeCanvas = null; // PNG 编码复用的 2D 画布
+let soloEncodeImage = null; // 与画布同尺寸的 ImageData，避免每帧分配
+let soloErrorReported = false;
 
 // 常用非变量类监视器的标签（与 Scratch 界面用词一致），不在表内的用 opcode 兜底
 const SOLO_MONITOR_LABELS = {
@@ -685,7 +803,7 @@ const soloClipValue = (value) => {
 
 /**
  * 收集舞台上的变量/列表监视器与提问框状态。
- * 这些都是 scratch-gui 的 DOM 覆盖层，canvas 快照拍不到，必须单独序列化。
+ * 这些是 scratch-gui 的 DOM 覆盖层，canvas 快照拍不到，必须单独序列化。
  */
 const getSoloStageOverlays = (vm) => {
   const monitors = [];
@@ -696,9 +814,10 @@ const getSoloStageOverlays = (vm) => {
         if (!rec || rec.visible === false) return;
         const params = rec.params || {};
         let label;
+        const isListOpcode = rec.opcode === 'data_listcontents' || rec.opcode === 'data_list';
         if (rec.opcode === 'data_variable') {
           label = (rec.spriteName ? rec.spriteName + ': ' : '') + (params.VARIABLE || '');
-        } else if (rec.opcode === 'data_list') {
+        } else if (isListOpcode) {
           label = (rec.spriteName ? rec.spriteName + ': ' : '') + (params.LIST || '');
         } else if (rec.opcode === 'sensing_current') {
           label = String(params.CURRENTMENU || '').toLowerCase();
@@ -709,7 +828,7 @@ const getSoloStageOverlays = (vm) => {
         } else {
           label = String(rec.opcode || '').replace(/^[a-z]+_/, '').replace(/_/g, ' ');
         }
-        const isList = (rec.mode || 'default') === 'list';
+        const isList = (rec.mode || 'default') === 'list' || isListOpcode;
         let value = rec.value;
         let listTotal = 0;
         if (isList && Array.isArray(value)) {
@@ -720,36 +839,713 @@ const getSoloStageOverlays = (vm) => {
         } else {
           value = soloClipValue(value);
         }
-        // 每帧全量推送；舞台端按 id 复用 DOM 元素，只在列表内容真正变化时
-        // 才重绘行（滚动位置得以保留），这里不做变化过滤
+        // 只在内容变化时整条重发（变化检测在流循环里做），接收端按 id 复用 DOM
         monitors.push({
           id,
-          mode: rec.mode || 'default',
+          mode: isList ? 'list' : (rec.mode || 'default'),
           label,
+          name: rec.opcode === 'data_variable' ? (params.VARIABLE || '') : (isListOpcode ? (params.LIST || '') : label),
+          type: isList ? 'list' : (rec.opcode === 'data_variable' ? 'variable' : 'monitor'),
+          owner: rec.spriteName || 'Stage',
+          opcode: rec.opcode || '',
           value,
           listTotal,
           x: typeof rec.x === 'number' ? rec.x : null,
           y: typeof rec.y === 'number' ? rec.y : null,
-          width: rec.width || 0
+          width: rec.width || 0,
+          height: rec.height || 0,
+          sliderMin: typeof rec.sliderMin === 'number' ? rec.sliderMin : 0,
+          sliderMax: typeof rec.sliderMax === 'number' ? rec.sliderMax : 100,
+          isDiscrete: rec.isDiscrete !== false
         });
       });
     }
   } catch (e) {
     // 监视器状态读取失败不阻塞画面流
   }
+  // 舞台原生尺寸随覆盖层一起发：出图分辨率不再等于舞台尺寸后，接收端
+  // 需要它换算监视器的舞台坐标系（以前直接拿帧位图尺寸当坐标系）
+  let stageWidth = 480;
+  let stageHeight = 360;
+  try {
+    const renderer = vm && vm.runtime && vm.runtime.renderer;
+    if (renderer && typeof renderer.getNativeSize === 'function') {
+      const native = renderer.getNativeSize();
+      if (native && native[0] > 0 && native[1] > 0) {
+        stageWidth = native[0];
+        stageHeight = native[1];
+      }
+    }
+  } catch (e) {
+    // ignore - 尺寸读不到就用默认值
+  }
   return {
+    stageWidth,
+    stageHeight,
     monitors,
     prompt: soloQuestion === null ? null : { question: soloQuestion }
   };
 };
 
-const startSoloStream = (vm) => {
+/* ══════════════════════════════════════════════════════════════════════
+   变量 / 列表显示框（监视器）操作 + 含覆盖层的舞台完整截图
+   ══════════════════════════════════════════════════════════════════════ */
+
+const MONITOR_MODE_ALIASES = {
+  default: 'default', normal: 'default', 正常: 'default',
+  large: 'large', 大字: 'large',
+  slider: 'slider', 滑杆: 'slider'
+};
+
+// 按名字在作用域里查找变量或列表；forcedType 为空时自动识别（同作用域内变量与列表不同名）
+const findMonitorVariable = (vm, target, name, forcedType) => {
+  if (forcedType === 'list' || forcedType === 'variable') {
+    return findDataVariable(vm, target, name, forcedType === 'list' ? 'list' : '');
+  }
+  const stage = vm.runtime.getTargetForStage();
+  const matchIn = (owner, scope) => {
+    const found = Object.values(owner.variables || {})
+      .find(v => v && v.name === name && v.type !== 'broadcast_msg');
+    return found ? { variable: found, owner, scope, error: null } : null;
+  };
+  const local = matchIn(target, target.isStage ? 'global' : 'local');
+  if (local) return local;
+  if (!target.isStage && stage) {
+    const global = matchIn(stage, 'global');
+    if (global) return global;
+  }
+  const inScope = target.getAllVariableNamesInScopeByType('')
+    .concat(target.getAllVariableNamesInScopeByType('list'));
+  const suggestion = closestName(name, inScope);
+  return {
+    variable: null, owner: null, scope: '',
+    error: 'Variable or list "' + name + '" not found on ' +
+      (target.isStage ? 'the Stage' : target.getName() + ' or the Stage') + '.' +
+      (suggestion ? ' Did you mean "' + suggestion + '"?' : '') +
+      ' In scope: ' + (inScope.length ? inScope.join(', ') : '(none)') + '.'
+  };
+};
+
+// 确保 monitorBlocks 里有该变量/列表的监视积木，运行时才会持续刷新显示框的值
+const ensureMonitorBlockForVariable = (runtime, ownerTarget, variable, isList) => {
+  try {
+    const monitorBlocks = runtime && runtime.monitorBlocks;
+    if (!monitorBlocks || typeof monitorBlocks.getBlock !== 'function') return;
+    const fieldName = isList ? 'LIST' : 'VARIABLE';
+    const targetId = ownerTarget.isStage ? null : ownerTarget.id;
+    const existing = monitorBlocks.getBlock(variable.id);
+    if (existing) {
+      existing.isMonitored = true;
+      if (!existing.fields) existing.fields = {};
+      if (!existing.fields[fieldName]) {
+        existing.fields[fieldName] = { name: fieldName, value: variable.name };
+      }
+      existing.fields[fieldName].value = variable.name;
+      existing.fields[fieldName].id = variable.id;
+      existing.fields[fieldName].variableType = isList ? 'list' : '';
+      if (typeof existing.targetId === 'undefined') existing.targetId = targetId;
+      if (typeof monitorBlocks.resetCache === 'function') monitorBlocks.resetCache();
+      return;
+    }
+    if (typeof monitorBlocks.createBlock !== 'function') return;
+    const field = { name: fieldName, value: variable.name, id: variable.id, variableType: isList ? 'list' : '' };
+    monitorBlocks.createBlock({
+      id: variable.id,
+      opcode: isList ? 'data_listcontents' : 'data_variable',
+      inputs: {},
+      fields: { [fieldName]: field },
+      topLevel: true,
+      next: null,
+      parent: null,
+      shadow: false,
+      x: 0,
+      y: 0,
+      isMonitored: true,
+      targetId: targetId
+    });
+  } catch (e) {
+    // 监视积木创建失败时显示框仍可渲染，只是运行中数值不会自动刷新
+  }
+};
+
+// 确保变量/列表在 VM 的监视器状态里有记录并且可见（隐藏状态会被显示出来）
+const syncVariableMonitor = (vm, ownerTarget, variable) => {
+  const runtime = vm.runtime;
+  const isList = variable.type === 'list';
+  const monitorState = runtime && runtime._monitorState;
+  if (!monitorState) return null;
+  const existing = monitorState.get ? monitorState.get(variable.id) : null;
+  const baseParams = isList ? { LIST: variable.name } : { VARIABLE: variable.name };
+  const baseValue = isList
+    ? (Array.isArray(variable.value) ? variable.value.slice() : [])
+    : variable.value;
+  if (!existing) {
+    runtime.requestAddMonitor({
+      id: variable.id,
+      targetId: ownerTarget.isStage ? null : ownerTarget.id,
+      spriteName: ownerTarget.isStage ? null : ownerTarget.getName(),
+      opcode: isList ? 'data_listcontents' : 'data_variable',
+      params: baseParams,
+      value: baseValue,
+      mode: isList ? 'list' : 'default',
+      visible: true
+    });
+  } else {
+    const update = {
+      id: variable.id,
+      targetId: ownerTarget.isStage ? null : ownerTarget.id,
+      spriteName: ownerTarget.isStage ? null : ownerTarget.getName(),
+      opcode: isList ? 'data_listcontents' : 'data_variable',
+      params: baseParams,
+      value: baseValue,
+      visible: true
+    };
+    if (isList) update.mode = 'list';
+    runtime.requestUpdateMonitor(update);
+  }
+  ensureMonitorBlockForVariable(runtime, ownerTarget, variable, isList);
+  return monitorState.get ? monitorState.get(variable.id) : null;
+};
+
+// 主动广播一次 MONITORS_UPDATE：工程不在运行时帧循环不会派发，界面看不到改动
+const flushMonitorUpdates = (vm) => {
+  try {
+    const runtime = vm.runtime;
+    const monitorState = runtime && runtime._monitorState;
+    if (!monitorState) return;
+    monitorState.dirty = false;
+    runtime.emit(Runtime.MONITORS_UPDATE, monitorState.shallowClone());
+    runtime.emitProjectChanged();
+  } catch (e) {
+    // ignore
+  }
+};
+
+// 捕获舞台画布快照（后备：窗口被遮挡/最小化时同步驱动一帧渲染，避免 rAF 停摆超时）
+const captureStageSnapshotDataUrl = (vm) => {
+  if (!vm.renderer || !vm.renderer.requestSnapshot) {
+    return Promise.reject(new Error('Renderer snapshot not available'));
+  }
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Screenshot timeout: the renderer did not return a frame. If the editor window is minimized or hidden, bring it back and try again.')), 8000);
+    vm.renderer.requestSnapshot((dataURL) => {
+      clearTimeout(timeout);
+      resolve(dataURL);
+    });
+    // 关键：立即手动驱动一次渲染。编辑器窗口被其它窗口完全遮挡或最小化时，
+    // Chromium 会暂停 requestAnimationFrame，渲染循环停摆，快照回调要等到
+    // 下一次 draw 才触发 —— 表现就是稳定的 Screenshot timeout。draw() 同步
+    // 画一帧并顺带取走快照，不依赖 rAF。
+    try { if (typeof vm.renderer.draw === 'function') vm.renderer.draw(); } catch (drawErr) { /* 交给 rAF 路径兜底 */ }
+  });
+};
+
+/** 当前等待回答的提问文本；null 表示没有提问。角色可见时问题由气泡显示，输入框标签为空串 */
+const getActiveStageQuestion = (vm) => {
+  try {
+    const runtime = vm.runtime;
+    const sensing = runtime && (runtime.ext_scratch3_sensing ||
+      (runtime._primitives && runtime._primitives.sensing));
+    const list = sensing && sensing._questionList;
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const current = list[0];
+    const questionText = current[0] === null || typeof current[0] === 'undefined' ? '' : String(current[0]);
+    const wasVisible = !!current[3];
+    const wasStage = !!current[4];
+    return (wasVisible && !wasStage) ? '' : questionText;
+  } catch (e) {
+    return null;
+  }
+};
+
+const MONITOR_CATEGORY_COLORS = {
+  motion: '#4c97ff',
+  looks: '#9966ff',
+  sound: '#cf63cf',
+  sensing: '#5cb1d6',
+  data: '#ff8c1a',
+  extension: '#ff8c1a'
+};
+const STAGE_FONT_FAMILY = '"Helvetica Neue", Helvetica, Arial, "Microsoft YaHei", sans-serif';
+
+const monitorAccentColor = (monitor) => {
+  if (!monitor) return MONITOR_CATEGORY_COLORS.extension;
+  if (monitor.type === 'list' || monitor.opcode === 'data_listcontents' || monitor.opcode === 'data_list') {
+    return MONITOR_CATEGORY_COLORS.data;
+  }
+  const category = String(monitor.opcode || '').split('_')[0];
+  return MONITOR_CATEGORY_COLORS[category] || MONITOR_CATEGORY_COLORS.extension;
+};
+
+// 圆角矩形路径 / 填充（Chromium 支持 roundRect，这里手写兼容离线环境）
+const traceCanvasRoundRect = (ctx, x, y, w, h, radius) => {
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+};
+
+const paintCanvasRoundRect = (ctx, x, y, w, h, radius, fill, stroke, strokeWidth) => {
+  traceCanvasRoundRect(ctx, x, y, w, h, radius);
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.lineWidth = strokeWidth || 1;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  }
+};
+
+// 单行文字超宽时截断并加省略号
+const fitCanvasText = (ctx, text, maxWidth) => {
+  const str = String(text === null || typeof text === 'undefined' ? '' : text);
+  if (!str || ctx.measureText(str).width <= maxWidth) return str;
+  let lo = 0;
+  let hi = str.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ctx.measureText(str.slice(0, mid) + '…').width <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return str.slice(0, lo) + '…';
+};
+
+// 按宽度折行（中英文逐字符折行），超出行数时末行加省略号
+const splitCanvasLines = (ctx, text, maxWidth, maxLines) => {
+  const str = String(text === null || typeof text === 'undefined' ? '' : text);
+  if (!str) return [''];
+  const lines = [];
+  let line = '';
+  let overflow = false;
+  const chars = Array.from(str);
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch === '\n') {
+      lines.push(line);
+      line = '';
+      if (lines.length >= maxLines) {
+        overflow = i < chars.length - 1;
+        break;
+      }
+      continue;
+    }
+    const candidate = line + ch;
+    if (line && ctx.measureText(candidate).width > maxWidth) {
+      lines.push(line);
+      line = ch;
+      if (lines.length >= maxLines) {
+        overflow = true;
+        break;
+      }
+    } else {
+      line = candidate;
+    }
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  if (!lines.length) lines.push('');
+  if (overflow) {
+    let last = lines[maxLines - 1];
+    while (last && ctx.measureText(last + '…').width > maxWidth) last = last.slice(0, -1);
+    lines[maxLines - 1] = last + '…';
+  }
+  return lines;
+};
+
+/**
+ * 把一个监视器画到 2D 画布上（位置与尺寸都在画布像素坐标系）。
+ * @returns {{width: number, height: number}} 实际占用的画布像素尺寸
+ */
+const drawStageMonitorOnCanvas = (ctx, monitor, left, top, scale) => {
+  const isList = monitor.type === 'list' || monitor.mode === 'list' ||
+    monitor.opcode === 'data_listcontents' || monitor.opcode === 'data_list';
+  const mode = isList ? 'list' : (monitor.mode === 'large' ? 'large'
+    : (monitor.mode === 'slider' ? 'slider' : 'default'));
+  const accent = monitorAccentColor(monitor);
+  const border = 'rgba(0, 0, 0, 0.15)';
+  const textColor = '#575e75';
+  const panelBg = '#e5f0ff';
+  const labelText = String(monitor.label === null || typeof monitor.label === 'undefined' ? '' : monitor.label);
+
+  if (mode === 'list') {
+    const width = Math.max(90 * scale, (monitor.width > 0 ? monitor.width : 110) * scale);
+    const items = Array.isArray(monitor.value) ? monitor.value : [];
+    const listTotal = Math.max(items.length, typeof monitor.listTotal === 'number' ? monitor.listTotal : 0);
+    const maxRows = 10;
+    const visibleItems = items.slice(0, maxRows);
+    const headerH = 20 * scale;
+    const footerH = 18 * scale;
+    const rowH = 22 * scale;
+    const moreCount = listTotal - visibleItems.length;
+    const moreH = moreCount > 0 ? 16 * scale : 0;
+    const bodyH = Math.max(24 * scale, visibleItems.length * rowH + moreH + 4 * scale);
+    const height = headerH + bodyH + footerH;
+
+    paintCanvasRoundRect(ctx, left, top, width, height, 4 * scale, panelBg, border, Math.max(1, scale));
+    // 标题栏
+    paintCanvasRoundRect(ctx, left, top + 1, width - 2, headerH, 3 * scale, '#ffffff');
+    ctx.fillStyle = border;
+    ctx.fillRect(left + 1, top + headerH - 1, width - 2, Math.max(1, scale));
+    ctx.fillStyle = textColor;
+    ctx.font = 'bold ' + Math.max(8, 11 * scale) + 'px ' + STAGE_FONT_FAMILY;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(fitCanvasText(ctx, labelText, width - 8 * scale), left + width / 2, top + headerH / 2);
+
+    // 列表行
+    let cursorY = top + headerH;
+    visibleItems.forEach((item, index) => {
+      const rowTop = cursorY + index * rowH;
+      ctx.fillStyle = textColor;
+      ctx.font = 'bold ' + Math.max(8, 10 * scale) + 'px ' + STAGE_FONT_FAMILY;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(index + 1), left + 18 * scale, rowTop + rowH / 2);
+      const boxX = left + 22 * scale;
+      const boxW = Math.max(20 * scale, width - 28 * scale);
+      const boxH = 18 * scale;
+      const boxY = rowTop + (rowH - boxH) / 2;
+      paintCanvasRoundRect(ctx, boxX, boxY, boxW, boxH, 3 * scale, '#ffffff', border, Math.max(1, 0.75 * scale));
+      ctx.fillStyle = textColor;
+      ctx.font = Math.max(8, 10 * scale) + 'px ' + STAGE_FONT_FAMILY;
+      ctx.textAlign = 'left';
+      const itemText = String(item === null || typeof item === 'undefined' ? '' : item).replace(/\r?\n/g, ' ');
+      ctx.fillText(fitCanvasText(ctx, itemText, boxW - 8 * scale), boxX + 4 * scale, boxY + boxH / 2);
+    });
+    if (moreCount > 0) {
+      const moreTop = cursorY + visibleItems.length * rowH;
+      ctx.fillStyle = textColor;
+      ctx.globalAlpha = 0.75;
+      ctx.font = Math.max(8, 9 * scale) + 'px ' + STAGE_FONT_FAMILY;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('… +' + moreCount + ' more', left + width / 2, moreTop + moreH / 2);
+      ctx.globalAlpha = 1;
+    }
+    // 底部条目数
+    paintCanvasRoundRect(ctx, left + 1, top + height - footerH, width - 2, footerH - 1, 3 * scale, '#ffffff');
+    ctx.fillStyle = border;
+    ctx.fillRect(left + 1, top + height - footerH, width - 2, Math.max(1, scale));
+    ctx.fillStyle = textColor;
+    ctx.font = 'bold ' + Math.max(8, 10 * scale) + 'px ' + STAGE_FONT_FAMILY;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('length ' + listTotal, left + width / 2, top + height - footerH / 2);
+    return { width, height };
+  }
+
+  const valueText = String(monitor.value === null || typeof monitor.value === 'undefined' ? '' : monitor.value);
+
+  if (mode === 'large') {
+    const fontSize = Math.max(10, 16 * scale);
+    ctx.font = 'bold ' + fontSize + 'px ' + STAGE_FONT_FAMILY;
+    const lines = splitCanvasLines(ctx, valueText, 180 * scale, 2);
+    let textW = 0;
+    lines.forEach(line => { textW = Math.max(textW, ctx.measureText(line).width); });
+    const lineH = 19 * scale;
+    const width = Math.max(48 * scale, textW + 12 * scale);
+    const height = Math.max(28 * scale, lines.length * lineH + 8 * scale);
+    paintCanvasRoundRect(ctx, left, top, width, height, 4 * scale, accent, border, Math.max(1, scale));
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const startY = top + height / 2 - (lines.length - 1) * lineH / 2;
+    lines.forEach((line, i) => ctx.fillText(line, left + width / 2, startY + i * lineH));
+    return { width, height };
+  }
+
+  // default / slider：标签 + 值框
+  ctx.font = Math.max(8, 12 * scale) + 'px ' + STAGE_FONT_FAMILY;
+  const valueLines = splitCanvasLines(ctx, valueText, 150 * scale, 2);
+  let valueTextW = 0;
+  valueLines.forEach(line => { valueTextW = Math.max(valueTextW, ctx.measureText(line).width); });
+  const valueBoxW = Math.max(40 * scale, valueTextW + 10 * scale);
+  ctx.font = 'bold ' + Math.max(8, 12 * scale) + 'px ' + STAGE_FONT_FAMILY;
+  const labelW = Math.min(140 * scale, ctx.measureText(labelText).width);
+  const pad = 5 * scale;
+  const width = Math.max(72 * scale, pad + labelW + 5 * scale + valueBoxW + pad);
+  const valueLineH = 15 * scale;
+  const rowH = Math.max(22 * scale, valueLines.length * valueLineH + 6 * scale);
+  const sliderH = mode === 'slider' ? 20 * scale : 0;
+  const height = rowH + 6 * scale + sliderH;
+
+  paintCanvasRoundRect(ctx, left, top, width, height, 4 * scale, panelBg, border, Math.max(1, scale));
+  const rowTop = top + 3 * scale;
+  ctx.fillStyle = textColor;
+  ctx.font = 'bold ' + Math.max(8, 12 * scale) + 'px ' + STAGE_FONT_FAMILY;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(fitCanvasText(ctx, labelText, Math.max(10, width - valueBoxW - pad * 2 - 5 * scale)),
+    left + pad, rowTop + rowH / 2);
+
+  const valueBoxX = left + width - pad - valueBoxW;
+  paintCanvasRoundRect(ctx, valueBoxX, rowTop, valueBoxW, rowH, 4 * scale, accent);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = Math.max(8, 12 * scale) + 'px ' + STAGE_FONT_FAMILY;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const valueStartY = rowTop + rowH / 2 - (valueLines.length - 1) * valueLineH / 2;
+  valueLines.forEach((line, i) => {
+    ctx.fillText(fitCanvasText(ctx, line, valueBoxW - 8 * scale), valueBoxX + valueBoxW / 2, valueStartY + i * valueLineH);
+  });
+
+  if (mode === 'slider') {
+    const min = typeof monitor.sliderMin === 'number' ? monitor.sliderMin : 0;
+    const max = typeof monitor.sliderMax === 'number' && monitor.sliderMax > min ? monitor.sliderMax : min + 100;
+    const numeric = parseFloat(valueText);
+    const ratio = isNaN(numeric) ? 0 : Math.max(0, Math.min(1, (numeric - min) / (max - min)));
+    const trackX = left + 10 * scale;
+    const trackW = Math.max(10, width - 20 * scale);
+    const trackY = top + 3 * scale + rowH + 7 * scale;
+    const trackH = 4 * scale;
+    paintCanvasRoundRect(ctx, trackX, trackY, trackW, trackH, trackH / 2, '#c6c6c6');
+    if (ratio > 0) {
+      paintCanvasRoundRect(ctx, trackX, trackY, Math.max(trackH, trackW * ratio), trackH, trackH / 2, '#4c97ff');
+    }
+    const knobX = trackX + trackW * ratio;
+    const knobY = trackY + trackH / 2;
+    ctx.beginPath();
+    ctx.arc(knobX, knobY, 7 * scale, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 2 * scale);
+    ctx.strokeStyle = '#4c97ff';
+    ctx.stroke();
+  }
+  return { width, height };
+};
+
+// 把 ask-and-wait 的提问输入框画到舞台底部（与 scratch-gui 的底部浮层位置一致）
+const drawStageQuestionOnCanvas = (ctx, question, width, height, scale) => {
+  const margin = 8 * scale;
+  const pad = 12 * scale;
+  const boxW = Math.max(80 * scale, width - margin * 2);
+  const questionText = question === null || typeof question === 'undefined' ? '' : String(question);
+  const labelFont = 'bold ' + Math.max(8, 12 * scale) + 'px ' + STAGE_FONT_FAMILY;
+  ctx.font = labelFont;
+  const questionLines = questionText ? splitCanvasLines(ctx, questionText, boxW - pad * 2, 2) : [];
+  const lineH = 17 * scale;
+  const labelH = questionLines.length ? questionLines.length * lineH + 4 * scale : 0;
+  const inputH = 28 * scale;
+  const boxH = pad * 2 + labelH + inputH;
+  const boxX = margin;
+  const boxY = Math.max(0, height - margin - boxH);
+
+  paintCanvasRoundRect(ctx, boxX, boxY, boxW, boxH, 8 * scale, '#ffffff', 'rgba(0, 0, 0, 0.15)', Math.max(1, 2 * scale));
+  let cursorY = boxY + pad;
+  if (questionLines.length) {
+    ctx.fillStyle = '#575e75';
+    ctx.font = labelFont;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    questionLines.forEach((line, i) => ctx.fillText(line, boxX + pad, cursorY + i * lineH));
+    cursorY += labelH;
+  }
+  const inputX = boxX + pad;
+  const inputW = boxW - pad * 2;
+  const inputY = cursorY;
+  paintCanvasRoundRect(ctx, inputX, inputY, inputW, inputH, 4 * scale, '#ffffff', 'rgba(0, 0, 0, 0.25)', Math.max(1, 1.5 * scale));
+  const btnR = inputH * 0.36;
+  const btnX = inputX + inputW - btnR - 5 * scale;
+  const btnY = inputY + inputH / 2;
+  ctx.beginPath();
+  ctx.arc(btnX, btnY, btnR, 0, Math.PI * 2);
+  ctx.fillStyle = '#4c97ff';
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold ' + Math.max(8, 12 * scale) + 'px ' + STAGE_FONT_FAMILY;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('✓', btnX, btnY + 0.5 * scale);
+};
+
+// 舞台快照 + 显示框 + 提问输入框合成一张 PNG dataURL
+const composeStageAllScreenshot = (vm, stageDataUrl) => new Promise((resolve, reject) => {
+  const image = new Image();
+  image.onload = () => {
+    try {
+      const overlays = getSoloStageOverlays(vm);
+      const width = image.naturalWidth || overlays.stageWidth || 480;
+      const height = image.naturalHeight || overlays.stageHeight || 360;
+      const stageWidth = overlays.stageWidth || width;
+      const stageHeight = overlays.stageHeight || height;
+      const sx = width / stageWidth;
+      const sy = height / stageHeight;
+      const scale = Math.max(0.01, Math.min(sx, sy));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width));
+      canvas.height = Math.max(1, Math.round(height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Canvas 2D context not available'));
+        return;
+      }
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      let autoTopStagePx = 5;
+      overlays.monitors.forEach((monitor) => {
+        const hasPosition = typeof monitor.x === 'number' && typeof monitor.y === 'number';
+        const drawX = hasPosition ? monitor.x * sx : 5 * sx;
+        const drawY = hasPosition ? monitor.y * sy : autoTopStagePx * sy;
+        const bounds = drawStageMonitorOnCanvas(ctx, monitor, drawX, drawY, scale);
+        if (!hasPosition) autoTopStagePx += Math.ceil(bounds.height / scale) + 5;
+      });
+      const question = getActiveStageQuestion(vm);
+      if (question !== null) {
+        drawStageQuestionOnCanvas(ctx, question, canvas.width, canvas.height, scale);
+      }
+      resolve(canvas.toDataURL('image/png'));
+    } catch (e) {
+      reject(e);
+    }
+  };
+  image.onerror = () => reject(new Error('Failed to decode stage snapshot'));
+  image.src = stageDataUrl;
+});
+
+// PNG 编码：readPixels 的行序自底向上，翻转入 ImageData（与分离舞台接收端同一套路）
+const encodeSoloFramePNG = (frame) => {
+  if (!soloEncodeCanvas) soloEncodeCanvas = document.createElement('canvas');
+  if (soloEncodeCanvas.width !== frame.width || soloEncodeCanvas.height !== frame.height) {
+    soloEncodeCanvas.width = frame.width;
+    soloEncodeCanvas.height = frame.height;
+    soloEncodeImage = null;
+  }
+  const ctx = soloEncodeCanvas.getContext('2d');
+  if (!ctx) return null;
+  if (!soloEncodeImage) {
+    soloEncodeImage = ctx.createImageData(frame.width, frame.height);
+  }
+  const rowBytes = frame.width * 4;
+  const source = frame.pixels;
+  const target = soloEncodeImage.data;
+  for (let y = 0; y < frame.height; y++) {
+    target.set(source.subarray((frame.height - 1 - y) * rowBytes, (frame.height - y) * rowBytes), y * rowBytes);
+  }
+  ctx.putImageData(soloEncodeImage, 0, 0);
+  return soloEncodeCanvas.toDataURL('image/png');
+};
+
+// 渲染一帧并编码成 dataURL。优先离屏 FBO（不打扰编辑器画布，分辨率自主可控）；
+// scratch-render 内部结构变化导致离屏不可用时退回画布直出（同步，同样可用）
+const captureSoloFrame = (vm, target) => {
+  const renderer = vm.runtime && vm.runtime.renderer;
+  if (!renderer || typeof renderer.draw !== 'function' || !renderer.canvas ||
+      renderer.canvas.width < 1 || renderer.canvas.height < 1) return null;
+  const size = {width: target.width, height: target.height};
+  let frame = null;
+  try {
+    if (canRenderStageOffscreen(renderer)) {
+      // skipPrivateSkins 与旧实现 requestSnapshot 的快照语义一致
+      frame = captureStageFrameOffscreen(vm, size, {skipPrivateSkins: true});
+    } else {
+      frame = captureStageFrameViaCanvas(vm, size);
+    }
+  } catch (e) {
+    return null;
+  }
+  if (!frame) return null;
+  // 出图即已渲染当前状态：清掉脏标记，否则「有待重绘」会变成每轮都重发
+  if (renderer.dirty) renderer.dirty = false;
+  return encodeSoloFramePNG(frame);
+};
+
+const scheduleSoloTick = (delay) => {
+  if (soloStreamTimer !== null) return;
+  soloStreamTimer = setTimeout(() => {
+    soloStreamTimer = null;
+    soloStreamTick();
+  }, Math.max(0, delay));
+};
+
+// 立刻排一轮 tick：置 force 标记（强制出一帧）；已挂起的定时器让它自然到期
+const forceSoloTick = () => {
+  if (!soloStreamActive) return;
+  soloStreamMode.force = true;
+  scheduleSoloTick(0);
+};
+
+const soloStreamTick = () => {
+  if (!soloStreamActive) return;
+  const vm = soloVm;
+  const started = Date.now();
+  try {
+    const renderer = vm && vm.runtime && vm.runtime.renderer;
+
+    // 覆盖层与画面解耦：提问框出现/消失、监视器值变化都不依赖舞台重绘
+    const overlays = getSoloStageOverlays(vm);
+    const overlaysJSON = JSON.stringify(overlays);
+    if (overlaysJSON !== soloLastOverlaysJSON) {
+      soloLastOverlaysJSON = overlaysJSON;
+      EditorPreload.sendSoloStageOverlays(overlays);
+    }
+
+    if (renderer && typeof renderer.draw === 'function') {
+      trackStageDraws(renderer);
+    }
+    const target = computeSoloFrameTarget(
+      renderer && typeof renderer.getNativeSize === 'function' ? renderer.getNativeSize() : null,
+      soloStreamMode.deviceArea
+    );
+    const key = target.width + 'x' + target.height;
+    const capture = shouldCaptureSoloFrame({
+      forced: soloStreamMode.force,
+      hasLast: !!soloLastFrame,
+      keyMatches: !!soloLastFrame && soloLastFrame.key === key,
+      drawsChanged: !soloLastFrame || soloLastFrame.draws !== stageDrawCount,
+      rendererDirty: !!(renderer && renderer.dirty)
+    });
+    if (capture) {
+      const dataURL = captureSoloFrame(vm, target);
+      if (dataURL) {
+        // draws 在出图之后记录：后备路径内部会调 renderer.draw（计数自增），
+        // 若先记后出，下一轮会永远判定「画面有变化」
+        soloLastFrame = {key, draws: stageDrawCount, time: Date.now()};
+        EditorPreload.sendSoloStageFrame(dataURL);
+        const elapsed = Date.now() - started;
+        soloAverageCaptureMs = soloAverageCaptureMs === null
+          ? elapsed : (soloAverageCaptureMs * 3 + elapsed) / 4;
+      }
+    }
+  } catch (e) {
+    // 出帧失败不影响编辑器本身。只报告第一次，避免每帧刷屏
+    if (!soloErrorReported) {
+      soloErrorReported = true;
+      console.error('SOLO stage: failed to capture frame', e);
+    }
+  }
+  soloStreamMode.force = false;
+  scheduleSoloTick(nextSoloInterval(soloAverageCaptureMs, !soloStreamMode.deviceArea));
+};
+
+// 主进程发来的流参数：size = 舞台窗口显示区的设备像素（null/缺省 = 预览模式）
+const applySoloStreamParams = (params) => {
+  const size = params && params.size;
+  if (size && size.width > 0 && size.height > 0) {
+    soloStreamMode.deviceArea = {width: size.width, height: size.height};
+  } else {
+    soloStreamMode.deviceArea = null;
+  }
+};
+
+const startSoloStream = (vm, params) => {
+  soloVm = vm || null;
+  applySoloStreamParams(params);
   if (soloStreamActive) return;
   soloStreamActive = true;
+  soloErrorReported = false;
   // 监视器/提问是 DOM 覆盖层，canvas 快照拍不到；在这里顺带监听并随帧推送。
   // VM 换工程后会换实例，绑定标记挂在 runtime 上保证每个实例只绑一次
   try {
-    if (vm.runtime && !vm.runtime.__soloOverlaysBound) {
+    if (vm && vm.runtime && !vm.runtime.__soloOverlaysBound) {
       vm.runtime.__soloOverlaysBound = true;
       vm.runtime.on('QUESTION', (question) => {
         soloQuestion = question === null || typeof question === 'undefined' ? null : String(question);
@@ -761,27 +1557,7 @@ const startSoloStream = (vm) => {
   } catch (e) {
     // ignore - 事件绑定失败只影响监视器/提问显示
   }
-  const streamFrame = () => {
-    if (!soloStreamActive) return;
-    try {
-      if (vm.renderer && vm.renderer.requestSnapshot) {
-        vm.renderer.requestSnapshot((dataURL) => {
-          if (soloStreamActive) {
-            EditorPreload.sendSoloStageFrame(dataURL);
-            try {
-              EditorPreload.sendSoloStageOverlays(getSoloStageOverlays(vm));
-            } catch (e) {
-              // ignore - 覆盖层收集失败不阻塞画面
-            }
-          }
-        });
-      }
-    } catch (e) {
-      // ignore - 编辑器窗口可能在关闭过程中
-    }
-    soloStreamTimer = setTimeout(streamFrame, 125);
-  };
-  streamFrame();
+  scheduleSoloTick(0);
 };
 
 const stopSoloStream = () => {
@@ -791,6 +1567,17 @@ const stopSoloStream = () => {
     clearTimeout(soloStreamTimer);
     soloStreamTimer = null;
   }
+  // 状态全部归零：下一次 start 重新发首帧/覆盖层（换工程、重开舞台窗口都靠它）。
+  // 先取到 renderer 再清 soloVm，否则 FBO 缓存释放不到正确的槽
+  const soloRenderer = soloVm && soloVm.runtime && soloVm.runtime.renderer;
+  soloVm = null;
+  soloLastFrame = null;
+  soloLastOverlaysJSON = null;
+  soloAverageCaptureMs = null;
+  soloStreamMode.deviceArea = null;
+  soloStreamMode.force = false;
+  stopTrackingStageDraws();
+  releaseStageFrameBuffer(soloRenderer);
 };
 
 /* AI 工具的「工程就绪」门：SOLO 用隐藏编辑器作工程宿主，create_project/
@@ -843,6 +1630,8 @@ const AI_UNDO_TRACKED_TOOLS = [
   'deleteExtension',
   'renameProject',
   'setStageSize',
+  'setMonitorPosition',
+  'setVariableMonitorMode',
   'duplicateSprite'
 ];
 
@@ -1000,6 +1789,38 @@ const securityManager = {
 
   // Does not work in Electron:
   canGeolocate: () => false
+};
+
+// 宽容地解析模型发来的 JSON 参数。模型在长参数上偶发「完整 JSON 之后又跟了一段
+// 重发内容」（输出自纠错重启），JSON.parse 会报 "Unexpected non-whitespace character
+// after JSON at position N"。N 恰好是第一个完整 JSON 值的结束位置：截取前缀重新解析
+// 就能救回这次调用，被忽略的尾部作为 warning 返回，模型也能据此修正自己的输出格式。
+// 截断（"Unexpected end of JSON input"）无法救回，返回带提示的 error。
+const parseJsonTolerantly = text => {
+  const raw = String(text);
+  try {
+    return { value: JSON.parse(raw) };
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    const afterMatch = msg.match(/after JSON at position (\d+)/i);
+    if (afterMatch) {
+      const end = Number(afterMatch[1]);
+      try {
+        const value = JSON.parse(raw.slice(0, end));
+        const trailing = raw.slice(end).trim();
+        return {
+          value,
+          warning: 'The text contained extra characters after a complete JSON value (at position ' + end +
+            '); they were ignored. Trailing content: "' + (trailing.slice(0, 120) + (trailing.length > 120 ? '…' : '')) +
+            '". Emit each JSON value exactly once.'
+        };
+      } catch (e2) { /* 前缀也解析不了：按原始错误处理 */ }
+    }
+    if (/end of JSON input|unterminated/i.test(msg)) {
+      return { error: new Error(msg + '. The JSON looks truncated — if the parameters are very long, split the work into several smaller calls.') };
+    }
+    throw e;
+  }
 };
 
 const USERNAME_KEY = 'tw:username';
@@ -4144,7 +4965,15 @@ function collectRuntimeState (vm) {
 
   let monitors = [];
   try {
-    monitors = getSoloStageOverlays(vm).monitors.map(monitor => ({ label: monitor.label, value: monitor.value }));
+    monitors = getSoloStageOverlays(vm).monitors.map(monitor => ({
+      label: monitor.label,
+      name: monitor.name,
+      type: monitor.type,
+      mode: monitor.mode,
+      value: monitor.value,
+      x: monitor.x,
+      y: monitor.y
+    }));
   } catch (e) {
     // 监视器状态读不到不影响其余信息
   }
@@ -4310,6 +5139,160 @@ function replaceScriptBlocks (target, topId, checked) {
   return allBlocks.length;
 }
 
+// ── NeoWarp AI 工程编号（工程压缩包内的 NeoWarpAI 文件）──
+// 每个使用过 NeoWarp AI 的 sb3 / np1 工程都在压缩包里带一个名为 NeoWarpAI 的文件，
+// 内容是该工程的随机编号。NeoWarp AI 按这个编号分项目保存聊天记录；工程首次被
+// NeoWarp AI 使用时若还没有编号，就在这里生成一个，保存工程时自动写进压缩包。
+const NEOWARP_AI_PROJECT_FILE = 'NeoWarpAI';
+const NEOWARP_AI_PROJECT_FILE_VERSION = 1;
+const NEOWARP_AI_ZIP_FILE_DATE = new Date(1591657163000);
+let neowarpAIProjectId = null;
+// 由 DesktopComponent 挂载时设置：编号首次生成时把工程标记为已修改（提示保存）
+let neowarpAIProjectChangedNotifier = null;
+
+const normalizeNeoWarpAIProjectId = (value) => {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  if (!id || id.length > 128 || /[\u0000-\u001f\u007f]/.test(id)) return null;
+  return id;
+};
+
+const generateNeoWarpAIProjectId = () => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return 'nw-' + crypto.randomUUID();
+    }
+  } catch (e) { /* fall through to Math.random */ }
+  const hex = [];
+  for (let i = 0; i < 32; i++) hex.push(Math.floor(Math.random() * 16).toString(16));
+  return 'nw-' + hex.slice(0, 8).join('') + '-' + hex.slice(8, 12).join('') + '-' +
+    hex.slice(12, 16).join('') + '-' + hex.slice(16, 20).join('') + '-' + hex.slice(20).join('');
+};
+
+const parseNeoWarpAIProjectFile = (text) => {
+  if (typeof text !== 'string') return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (typeof parsed === 'string') return normalizeNeoWarpAIProjectId(parsed);
+    if (parsed && typeof parsed === 'object') {
+      return normalizeNeoWarpAIProjectId(parsed.projectId || parsed.id || '');
+    }
+  } catch (e) { /* 不是 JSON，按纯文本编号解析 */ }
+  return normalizeNeoWarpAIProjectId(trimmed);
+};
+
+const serializeNeoWarpAIProjectFile = (id) => JSON.stringify({
+  version: NEOWARP_AI_PROJECT_FILE_VERSION,
+  projectId: id
+});
+
+/** 从 JSZip 压缩包对象里读 NeoWarpAI 文件；返回 {isArchive, projectId} */
+const readNeoWarpAIProjectIdFromZip = (zip) => {
+  if (!zip || typeof zip.file !== 'function') {
+    return Promise.resolve({ isArchive: false, projectId: null });
+  }
+  try {
+    let entry = null;
+    try {
+      const matches = zip.file(new RegExp('^([^/]*\\/)?' + NEOWARP_AI_PROJECT_FILE + '$'));
+      if (Array.isArray(matches) && matches.length) entry = matches[0];
+    } catch (e) { /* fall back to exact lookup */ }
+    if (!entry) entry = zip.file(NEOWARP_AI_PROJECT_FILE);
+    if (!entry || typeof entry.async !== 'function') {
+      return Promise.resolve({ isArchive: true, projectId: null });
+    }
+    return entry.async('string')
+      .then(text => ({ isArchive: true, projectId: parseNeoWarpAIProjectFile(text) }))
+      .catch(() => ({ isArchive: true, projectId: null }));
+  } catch (e) {
+    return Promise.resolve({ isArchive: true, projectId: null });
+  }
+};
+
+const addNeoWarpAIProjectFileToZip = (zip, id) => {
+  const normalized = normalizeNeoWarpAIProjectId(id);
+  if (!zip || typeof zip.file !== 'function' || !normalized) return;
+  try {
+    zip.file(NEOWARP_AI_PROJECT_FILE, serializeNeoWarpAIProjectFile(normalized));
+    const file = zip.files && zip.files[NEOWARP_AI_PROJECT_FILE];
+    if (file) {
+      file.date = NEOWARP_AI_ZIP_FILE_DATE;
+      if (file.options) file.options.compression = 'STORE';
+    }
+  } catch (e) { /* 加不进标记文件时不阻断保存 */ }
+};
+
+const reportNeoWarpAIProjectId = (id) => {
+  if (typeof EditorPreload === 'undefined' || !EditorPreload ||
+      typeof EditorPreload.reportNeoWarpAIProjectId !== 'function') return;
+  try { EditorPreload.reportNeoWarpAIProjectId(id || null); } catch (e) { /* ignore */ }
+};
+
+const getNeoWarpAIProjectId = () => neowarpAIProjectId;
+
+const setNeoWarpAIProjectId = (id, options) => {
+  const next = normalizeNeoWarpAIProjectId(id);
+  const changed = next !== neowarpAIProjectId;
+  neowarpAIProjectId = next;
+  if (changed || (options && options.forceReport)) {
+    reportNeoWarpAIProjectId(next);
+  }
+  return next;
+};
+
+/** 当前工程还没有编号时生成一个，并把工程标记为已修改（保存时写入 NeoWarpAI 文件） */
+const ensureNeoWarpAIProjectId = () => {
+  if (!neowarpAIProjectId) {
+    setNeoWarpAIProjectId(generateNeoWarpAIProjectId());
+    if (typeof neowarpAIProjectChangedNotifier === 'function') {
+      try { neowarpAIProjectChangedNotifier(); } catch (e) { /* ignore */ }
+    }
+  }
+  return neowarpAIProjectId;
+};
+
+/**
+ * 给 VM 装上工程编号读写钩子（只装一次）：
+ *  - 加载压缩包（sb3 / np1 等）时从 NeoWarpAI 文件读出编号（没有该文件则清空）
+ *  - 保存 sb3 / np1 时把当前编号写回压缩包内的 NeoWarpAI 文件
+ */
+const installNeoWarpAIProjectHooks = (vm) => {
+  if (!vm || vm.__neowarpAIProjectHooksInstalled) return;
+  vm.__neowarpAIProjectHooksInstalled = true;
+  if (typeof vm.deserializeProject === 'function') {
+    const originalDeserializeProject = vm.deserializeProject.bind(vm);
+    vm.deserializeProject = function (projectJSON, zip) {
+      return readNeoWarpAIProjectIdFromZip(zip).then((info) =>
+        originalDeserializeProject(projectJSON, zip).then((result) => {
+          // 协作同步时的整包重载沿用本机工程编号，不被对方压缩包里的编号覆盖
+          if (info.isArchive && !vm.__neowarpAISuppressProjectIdFromArchive) {
+            setNeoWarpAIProjectId(info.projectId);
+          }
+          return result;
+        })
+      );
+    };
+  }
+  if (typeof vm._saveProjectZip === 'function') {
+    const originalSaveProjectZip = vm._saveProjectZip.bind(vm);
+    vm._saveProjectZip = function () {
+      const zip = originalSaveProjectZip();
+      addNeoWarpAIProjectFileToZip(zip, neowarpAIProjectId);
+      return zip;
+    };
+  }
+  if (typeof vm._saveProjectNp1Zip === 'function') {
+    const originalSaveProjectNp1Zip = vm._saveProjectNp1Zip.bind(vm);
+    vm._saveProjectNp1Zip = function () {
+      const zip = originalSaveProjectNp1Zip();
+      addNeoWarpAIProjectFileToZip(zip, neowarpAIProjectId);
+      return zip;
+    };
+  }
+};
+
 const DesktopHOC = function (WrappedComponent) {
   class DesktopComponent extends React.Component {
     constructor (props) {
@@ -4362,6 +5345,14 @@ const DesktopHOC = function (WrappedComponent) {
       }
     }
     componentDidMount () {
+      // NeoWarp AI：给 VM 装工程编号读写钩子（NeoWarpAI 文件）；编号首次生成时标记工程已修改
+      neowarpAIProjectChangedNotifier = () => {
+        if (this.props.onMarkProjectChanged) this.props.onMarkProjectChanged();
+      };
+      installNeoWarpAIProjectHooks(this.props.vm);
+      // 页面重载后把模块里的编号同步回主进程（避免主进程残留上一次的旧编号）
+      reportNeoWarpAIProjectId(neowarpAIProjectId);
+
       // NeoWarp: 「源代码Beta」按钮显隐变更推送（本窗口保存后主进程也会
       // 回推一次，因此同窗口与其他编辑器窗口都走同一条实时更新通道）
       if (typeof EditorPreload !== 'undefined' && EditorPreload.onShowSourceCodeButtonChanged) {
@@ -4432,13 +5423,22 @@ const DesktopHOC = function (WrappedComponent) {
       // NeoWarp: Listen for collaboration state changes
       EditorPreload.onCollaborationStateChange((data) => {
         this.setState({ collaborationState: data }, () => {
+          // A new session starts with nothing synced: the first broadcast
+          // must be a full sb3 archive so peers receive every asset.
+          // Mid-session roster/permission updates keep the fingerprint.
+          const starting = data && data.isCollaborating && !this._collabWasCollaborating;
+          if (!data || !data.isCollaborating || starting) {
+            this._collabAssetFingerprint = null;
+            this._collabLastSentProject = null;
+          }
+          this._collabWasCollaborating = Boolean(data && data.isCollaborating);
           this.wrapVMWithPermissions();
         });
       });
 
       // NeoWarp: Collaboration - Host receives request for project JSON
       EditorPreload.onCollabRequestProjectJSON((data) => {
-        this.buildCollabProjectPayload().then((payload) => {
+        this.buildCollabProjectPayload(true).then((payload) => {
           EditorPreload.sendCollabProjectJSON(payload, data.targetUsername);
         });
       });
@@ -4448,7 +5448,18 @@ const DesktopHOC = function (WrappedComponent) {
       this._collabPendingProject = null;
       this._collabApplyingRemote = false;
       this._collabMissedLocalChange = false;
+      // Assets known to have traveled to the room (md5 -> true): plain JSON
+      // snapshots are only sent while the project needs nothing beyond them.
+      this._collabAssetFingerprint = null;
+      // Parsed snapshot of the last payload this editor sent; used to detect
+      // changes that a plain JSON snapshot could not express incrementally.
+      this._collabLastSentProject = null;
+      this._collabWasCollaborating = false;
       EditorPreload.onCollabProjectUpdate((data) => {
+        // 非协作状态（例如恶意/伪造房间在认证完成前推送的 project-update）
+        // 一律不应用，避免未认证数据覆盖正在编辑的工程。
+        const collabState = this.state.collaborationState;
+        if (!collabState || !collabState.isCollaborating) return;
         if (this._collabLoadingProject) {
           // Keep only the latest remote state; it is applied once the
           // current load and its echo-guard cooldown have settled
@@ -4467,17 +5478,21 @@ const DesktopHOC = function (WrappedComponent) {
       this._collabLastWorkspaceRefresh = 0;
       this._collabBuildInFlight = false;
       this._collabBuildQueued = false;
-      this._collabSendProjectPayload = () => {
+      this._collabBuildQueuedForce = false;
+      // force=true rebuilds the full archive even when the fingerprint says
+      // peers already have every asset (join requests, manual resyncs).
+      this._collabSendProjectPayload = (force) => {
         const collabState = this.state.collaborationState;
         if (!collabState || !collabState.isCollaborating) return;
         if (this._collabBuildInFlight) {
           this._collabBuildQueued = true;
+          if (force) this._collabBuildQueuedForce = true;
           return;
         }
         this._collabBuildInFlight = true;
-        this.buildCollabProjectPayload().then((payload) => {
+        this.buildCollabProjectPayload(force === true).then((payload) => {
           this._collabBuildInFlight = false;
-          // The session may have ended while the archive was being built
+          // The session may have ended while the payload was being built
           const current = this.state.collaborationState;
           if (current && current.isCollaborating) {
             if (current.role === 'host') {
@@ -4488,15 +5503,19 @@ const DesktopHOC = function (WrappedComponent) {
           }
           if (this._collabBuildQueued) {
             this._collabBuildQueued = false;
-            this._collabSendProjectPayload();
+            const queuedForce = this._collabBuildQueuedForce;
+            this._collabBuildQueuedForce = false;
+            this._collabSendProjectPayload(queuedForce);
           }
         });
       };
-      this._collabBroadcastProject = () => {
+      // The fast JSON path makes each broadcast cheap, so the debounce stays
+      // short enough to keep edits feeling live on peers.
+      this._collabBroadcastProject = (force) => {
         if (this._collabSyncTimer) clearTimeout(this._collabSyncTimer);
         this._collabSyncTimer = setTimeout(() => {
-          this._collabSendProjectPayload();
-        }, 1000);
+          this._collabSendProjectPayload(force === true);
+        }, 300);
       };
 
       // Listen for VM PROJECT_CHANGED events to trigger collaboration sync
@@ -4738,6 +5757,9 @@ const DesktopHOC = function (WrappedComponent) {
           // 大工程的 toJSON 要同步序列化几秒，所以它的请求带 needJson: false 时跳过这一步；
           // 其它调用方（项目分析等）不带这个标记，照旧拿到 JSON。
           const needJson = !(data && data.needJson === false);
+          // NeoWarp AI 首次使用当前工程时分配随机编号（并标记工程已修改，保存时写入工程文件）
+          const projectId = data && data.ensureProjectId ?
+            ensureNeoWarpAIProjectId() : getNeoWarpAIProjectId();
           const json = needJson ? this.props.vm.toJSON(null, { allowOptimization: false }) : null;
           // Calculate total asset size from runtime VM objects
           let assetSize = 0;
@@ -4800,6 +5822,8 @@ const DesktopHOC = function (WrappedComponent) {
             extensionBlocks: extensionBlockDictionary(this.props.vm),
             // 工程快照：各角色的脚本（带编号的 DSL）、变量等概览、编号与积木的对应关系
             snapshot: buildAiProjectSnapshot(this.props.vm),
+            // NeoWarp AI：当前工程编号，页面据此把聊天记录归到对应项目
+            projectId: projectId || null,
             assetSize: assetSize,
             assetCostumeSize: assetCostumeSize,
             assetSoundSize: assetSoundSize
@@ -4808,6 +5832,7 @@ const DesktopHOC = function (WrappedComponent) {
           EditorPreload.sendProjectJSON({
             requestId: data ? data.requestId : null,
             projectJSON: null,
+            projectId: getNeoWarpAIProjectId() || null,
             assetSize: 0,
             assetCostumeSize: 0,
             assetSoundSize: 0
@@ -4946,10 +5971,20 @@ const DesktopHOC = function (WrappedComponent) {
       if (typeof EditorPreload.onSoloStageStream === 'function') {
         EditorPreload.onSoloStageStream((data) => {
           if (data && data.active) {
-            startSoloStream(this.props.vm);
+            startSoloStream(this.props.vm, data);
           } else {
             stopSoloStream();
           }
+        });
+      }
+
+      // SOLO：舞台窗口打开/重新可见时主进程要求补一帧：强制出图并重发覆盖层，
+      // 静止的工程也能立刻看到画面（旧实现里快照要等下一次舞台重绘才有）
+      if (typeof EditorPreload.onSoloStageRefresh === 'function') {
+        EditorPreload.onSoloStageRefresh(() => {
+          if (!soloStreamActive) return;
+          soloLastOverlaysJSON = null;
+          forceSoloTick();
         });
       }
 
@@ -5934,7 +6969,35 @@ const DesktopHOC = function (WrappedComponent) {
               try {
                 const operationsStr = params.operations || '[]';
                 const contextMapping = params.contextMapping || {};
-                const operations = typeof operationsStr === 'string' ? JSON.parse(operationsStr) : operationsStr;
+                // operations 可能以字符串传来（模型把数组二次编码）。解析失败时按宽容规则
+                // 救回（重发内容/截断各有处理与提示）；双层编码的字符串再解一层。
+                let operations;
+                const parseWarnings = [];
+                if (typeof operationsStr === 'string') {
+                  let parsedOps;
+                  try {
+                    parsedOps = parseJsonTolerantly(operationsStr);
+                  } catch (parseErr) {
+                    result = { success: false, error: 'operations is not valid JSON: ' + (parseErr.message || String(parseErr)) };
+                    break;
+                  }
+                  if (parsedOps.error) {
+                    result = { success: false, error: 'operations is not valid JSON: ' + (parsedOps.error.message || String(parsedOps.error)) };
+                    break;
+                  }
+                  operations = parsedOps.value;
+                  if (parsedOps.warning) parseWarnings.push(parsedOps.warning);
+                } else {
+                  operations = operationsStr;
+                }
+                if (typeof operations === 'string') {
+                  try {
+                    operations = JSON.parse(operations);
+                  } catch (doubleErr) {
+                    result = { success: false, error: 'operations is a string that is not valid JSON (' + (doubleErr.message || String(doubleErr)) + '). Pass a real JSON array, not an encoded string.' };
+                    break;
+                  }
+                }
                 if (!Array.isArray(operations)) { result = { success: false, error: 'operations must be an array' }; break; }
 
                 const opResults = [];
@@ -6229,6 +7292,7 @@ const DesktopHOC = function (WrappedComponent) {
                         success: false,
                         data: { results: opResults, applied: 0, failed: precheckFailures.length, skipped: operations.length - precheckFailures.length }
                     };
+                    if (parseWarnings.length) result.data.warnings = parseWarnings.slice();
                     break;
                 }
                 // dryRun：只返回将要写入的内容，不改动工程
@@ -7019,6 +8083,7 @@ const DesktopHOC = function (WrappedComponent) {
                   success: failedCount === 0,
                   data: { results: opResults, applied: appliedCount, failed: failedCount, skipped: skippedCount }
                 };
+                if (parseWarnings.length) result.data.warnings = parseWarnings.slice();
               } catch (e2) { result = { success: false, error: 'Failed to execute operations: ' + (e2.message || String(e2)) }; }
               break;
             }
@@ -7284,16 +8349,107 @@ const DesktopHOC = function (WrappedComponent) {
                   'xml': 'https://extensions.turbowarp.org/xml.js',
                   'iframe': 'https://extensions.turbowarp.org/iframe.js'
                 };
-                if (KNOWN_URLS[extUrl]) extUrl = KNOWN_URLS[extUrl];
-                if (KNOWN_URLS[extUrl.toLowerCase()]) extUrl = KNOWN_URLS[extUrl.toLowerCase()];
-                if (!extUrl.startsWith('http')) { result = { success: false, error: 'Invalid URL. Provide a full URL or known extension ID.' }; break; }
+                // 解析成规范形态：裸 id / 别名 → 官方 URL；官方 URL → 站内路径。
+                // 随后按「内置扩展 → 本地镜像 → 网络」的顺序加载：国内网络访问
+                // extensions.turbowarp.org 经常失败，前两级完全离线可用。
+                var resolvedUrl = extUrl;
+                if (KNOWN_URLS[resolvedUrl]) resolvedUrl = KNOWN_URLS[resolvedUrl];
+                if (KNOWN_URLS[resolvedUrl.toLowerCase()]) resolvedUrl = KNOWN_URLS[resolvedUrl.toLowerCase()];
+                var TW_SITE = 'https://extensions.turbowarp.org/';
+                var candidatePath = resolvedUrl.indexOf(TW_SITE) === 0 ? resolvedUrl.substring(TW_SITE.length) : resolvedUrl;
                 var prevExtKeys2 = new Set(vm.extensionManager._loadedExtensions.keys());
-                await vm.extensionManager.loadExtensionURL(extUrl);
-                // 记录本次由 AI 工具新加入的扩展，供 deleteExtension 校验（仅允许删除 AI 自己加入的扩展）
-                var aiAddedExt2 = (this.aiAddedExtensionIds = this.aiAddedExtensionIds || new Set());
-                Array.from(vm.extensionManager._loadedExtensions.keys()).forEach(function(id) { if (!prevExtKeys2.has(id)) aiAddedExt2.add(id); });
-                result = { success: true, data: { url: extUrl, message: 'Extension loaded successfully' } };
-              } catch (e) { result = { success: false, error: 'Failed to install extension: ' + e.message }; }
+                var installLoadErrors = [];
+                var onInstallLoadError = function(event) {
+                  var message = event && event.message;
+                  if (!message && event && event.error) message = event.error.message || String(event.error);
+                  installLoadErrors.push(String(message || 'Script error'));
+                };
+                window.addEventListener('error', onInstallLoadError);
+                var loadedVia = null;
+                try {
+                  // 1) 内置扩展（pen、music、text2speech、translate、videoSensing 与硬件类）
+                  //    走 VM 的本地内置加载路径，不发起任何网络请求
+                  var builtinId = candidatePath;
+                  if (!(vm.extensionManager.isBuiltinExtension && vm.extensionManager.isBuiltinExtension(builtinId))) {
+                    var stripped = String(candidatePath).replace(/\.js$/i, '');
+                    if (vm.extensionManager.isBuiltinExtension && vm.extensionManager.isBuiltinExtension(stripped)) builtinId = stripped;
+                  }
+                  if (vm.extensionManager.isBuiltinExtension && vm.extensionManager.isBuiltinExtension(builtinId)) {
+                    await vm.extensionManager.loadExtensionURL(builtinId);
+                    loadedVia = 'builtin "' + builtinId + '" (local)';
+                  } else {
+                    // 2) dist-extensions 本地镜像（tw-extensions:// 协议，官方扩展站的离线副本）。
+                    //    取到文本后包成 data: URL 按 unsandboxed 加载（与 develop_extension 同机制）。
+                    var tryLoadFromMirror = async function(fileName) {
+                      var mirrorResp = await fetch('tw-extensions://' + fileName);
+                      if (!mirrorResp.ok) throw new Error('mirror fetch failed: HTTP ' + mirrorResp.status);
+                      var mirrorText = await mirrorResp.text();
+                      if (!mirrorText || mirrorText.trim().length < 10) throw new Error('mirror file is empty');
+                      var mirrorDataUrl = 'data:text/javascript;charset=utf-8,' + encodeURIComponent(mirrorText);
+                      var secMgr2 = vm.extensionManager.securityManager;
+                      var prevGetSandboxMode2 = secMgr2.getSandboxMode;
+                      secMgr2.getSandboxMode = function(url) {
+                        if (url === mirrorDataUrl) return Promise.resolve('unsandboxed');
+                        return prevGetSandboxMode2.call(secMgr2, url);
+                      };
+                      try {
+                        await Promise.race([
+                          vm.extensionManager.loadExtensionURL(mirrorDataUrl),
+                          new Promise(function(_, rej) { setTimeout(function() { rej(new Error('Extension registration timed out after 20s')); }, 20000); })
+                        ]);
+                      } finally {
+                        secMgr2.getSandboxMode = prevGetSandboxMode2;
+                      }
+                    };
+                    var mirrorFile = candidatePath && candidatePath.indexOf('://') === -1 && candidatePath.endsWith('.js')
+                      ? candidatePath
+                      : (candidatePath && candidatePath.indexOf('://') === -1 && /^[A-Za-z0-9_-]+$/.test(candidatePath) ? candidatePath + '.js' : null);
+                    if (mirrorFile) {
+                      try {
+                        await tryLoadFromMirror(mirrorFile);
+                        loadedVia = 'local mirror (tw-extensions://' + mirrorFile + ')';
+                      } catch (mirrorErr) {
+                        // 3) 网络兜底：官方 URL 或模型给的自定义 URL
+                        installLoadErrors.length = 0;
+                        if (!resolvedUrl.startsWith('http') && !resolvedUrl.startsWith('data:')) {
+                          throw new Error('Invalid URL. Provide a full URL or a known extension ID. (' + (mirrorErr.message || String(mirrorErr)) + ')');
+                        }
+                        await Promise.race([
+                          vm.extensionManager.loadExtensionURL(resolvedUrl),
+                          new Promise(function(_, rej) { setTimeout(function() { rej(new Error('Extension loading timed out after 20s')); }, 20000); })
+                        ]);
+                        loadedVia = resolvedUrl;
+                      }
+                    } else {
+                      if (!resolvedUrl.startsWith('http') && !resolvedUrl.startsWith('data:')) {
+                        result = { success: false, error: 'Invalid URL. Provide a full URL or known extension ID.' };
+                        break;
+                      }
+                      await Promise.race([
+                        vm.extensionManager.loadExtensionURL(resolvedUrl),
+                        new Promise(function(_, rej) { setTimeout(function() { rej(new Error('Extension loading timed out after 20s')); }, 20000); })
+                      ]);
+                      loadedVia = resolvedUrl;
+                    }
+                  }
+                  // 记录本次由 AI 工具新加入的扩展，供 deleteExtension 校验（仅允许删除 AI 自己加入的扩展）
+                  var aiAddedExt2 = (this.aiAddedExtensionIds = this.aiAddedExtensionIds || new Set());
+                  Array.from(vm.extensionManager._loadedExtensions.keys()).forEach(function(id) { if (!prevExtKeys2.has(id)) aiAddedExt2.add(id); });
+                  result = { success: true, data: { url: resolvedUrl, via: loadedVia, message: 'Extension loaded successfully' + (loadedVia !== resolvedUrl ? ' via ' + loadedVia : '') } };
+                  if (installLoadErrors.length) {
+                    result.data.warnings = ['The extension threw an error while loading: ' + installLoadErrors.join(' | ')];
+                  }
+                } finally {
+                  window.removeEventListener('error', onInstallLoadError);
+                }
+              } catch (e) {
+                result = {
+                  success: false,
+                  error: 'Failed to install extension: ' + (e && e.message ? e.message : String(e)) +
+                    (installLoadErrors.length ? '. Errors reported while loading: ' + installLoadErrors.join(' | ') : '') +
+                    '. If the URL points at a remote site, the network may be unreachable — prefer known extension IDs (e.g. "pen", "text"), which load from a local copy.'
+                };
+              }
               break;
             }
             case 'deleteExtension': {
@@ -7646,17 +8802,7 @@ const DesktopHOC = function (WrappedComponent) {
             }
             case 'getStageScreenshot': {
               try {
-                if (!vm.renderer || !vm.renderer.requestSnapshot) {
-                  result = { success: false, error: 'Renderer snapshot not available' };
-                  break;
-                }
-                const screenshotDataUrl = await new Promise((resolve, reject) => {
-                  const timeout = setTimeout(() => reject(new Error('Screenshot timeout')), 5000);
-                  vm.renderer.requestSnapshot((dataURL) => {
-                    clearTimeout(timeout);
-                    resolve(dataURL);
-                  });
-                });
+                const screenshotDataUrl = await captureStageSnapshotDataUrl(vm);
                 // Extract base64 data from data URL
                 const base64Match = screenshotDataUrl.match(/^data:image\/png;base64,(.+)$/);
                 if (base64Match) {
@@ -7665,6 +8811,131 @@ const DesktopHOC = function (WrappedComponent) {
                   result = { success: true, data: { image: screenshotDataUrl, format: 'png', mimeType: 'image/png' } };
                 }
               } catch (e) { result = { success: false, error: 'Failed to capture stage screenshot: ' + e.message }; }
+              break;
+            }
+            case 'getStageAllScreenshot': {
+              try {
+                const snapshotDataUrl = await captureStageSnapshotDataUrl(vm);
+                const composedDataUrl = await composeStageAllScreenshot(vm, snapshotDataUrl);
+                const base64Match = composedDataUrl.match(/^data:image\/png;base64,(.+)$/);
+                result = { success: true, data: {
+                  image: base64Match ? base64Match[1] : composedDataUrl,
+                  format: 'png',
+                  mimeType: 'image/png'
+                } };
+              } catch (e) { result = { success: false, error: 'Failed to capture full stage screenshot: ' + e.message }; }
+              break;
+            }
+            case 'setMonitorPosition': {
+              try {
+                const monTargetInfo = resolveDataTarget(vm, params);
+                if (!monTargetInfo.target) { result = { success: false, error: monTargetInfo.error }; break; }
+                const monName = String(params.name || params.variableName || params.variable_name ||
+                  params.listName || params.list_name || '').trim();
+                if (!monName) { result = { success: false, error: 'No variable or list name provided' }; break; }
+                const forcedType = (params.isList === true || params.is_list === true) ? 'list'
+                  : ((params.isList === false || params.is_list === false) ? 'variable' : '');
+                const monFound = findMonitorVariable(vm, monTargetInfo.target, monName, forcedType);
+                if (!monFound.variable) { result = { success: false, error: monFound.error }; break; }
+                const rawX = Number(params.x);
+                const rawY = Number(params.y);
+                if (!isFinite(rawX) || !isFinite(rawY)) {
+                  result = { success: false, error: 'x and y must be numbers in stage pixels (measured from the top-left corner of the stage).' };
+                  break;
+                }
+                const runtime = vm.runtime;
+                const stageWidth = runtime.stageWidth || 480;
+                const stageHeight = runtime.stageHeight || 360;
+                const nextX = Math.max(0, Math.min(stageWidth, Math.round(rawX)));
+                const nextY = Math.max(0, Math.min(stageHeight, Math.round(rawY)));
+                syncVariableMonitor(vm, monFound.owner, monFound.variable);
+                runtime.requestUpdateMonitor({ id: monFound.variable.id, x: nextX, y: nextY, visible: true });
+                flushMonitorUpdates(vm);
+                const monRecord = runtime._monitorState && runtime._monitorState.map &&
+                  runtime._monitorState.map.get(monFound.variable.id);
+                const clamped = nextX !== rawX || nextY !== rawY;
+                const isListMon = monFound.variable.type === 'list';
+                result = { success: true, data: {
+                  name: monFound.variable.name,
+                  type: isListMon ? 'list' : 'variable',
+                  owner: monFound.owner.getName(),
+                  scope: monFound.scope,
+                  x: nextX,
+                  y: nextY,
+                  stageWidth: stageWidth,
+                  stageHeight: stageHeight,
+                  mode: monRecord ? monRecord.mode : (isListMon ? 'list' : 'default'),
+                  visible: true,
+                  clamped: clamped || undefined,
+                  message: 'Display box moved to (' + nextX + ', ' + nextY + ')' +
+                    (clamped ? '. The position was clamped to the stage bounds.' : '.')
+                } };
+              } catch (e) {
+                result = { success: false, error: 'Failed to move monitor: ' + (e && e.message ? e.message : String(e)) };
+              }
+              break;
+            }
+            case 'setVariableMonitorMode': {
+              try {
+                const modeTargetInfo = resolveDataTarget(vm, params);
+                if (!modeTargetInfo.target) { result = { success: false, error: modeTargetInfo.error }; break; }
+                const modeVarName = String(params.variableName || params.variable_name || params.name || '').trim();
+                if (!modeVarName) { result = { success: false, error: 'No variable name provided' }; break; }
+                const modeFound = findDataVariable(vm, modeTargetInfo.target, modeVarName, '');
+                if (!modeFound.variable) { result = { success: false, error: modeFound.error }; break; }
+                const rawMode = String(params.mode || '').trim().toLowerCase();
+                const mode = MONITOR_MODE_ALIASES[rawMode];
+                if (!mode) {
+                  result = { success: false, error: 'mode must be one of: default (normal readout), large (big readout), slider.' };
+                  break;
+                }
+                const runtime = vm.runtime;
+                syncVariableMonitor(vm, modeFound.owner, modeFound.variable);
+                const modeRecord = runtime._monitorState && runtime._monitorState.map &&
+                  runtime._monitorState.map.get(modeFound.variable.id);
+                const update = { id: modeFound.variable.id, mode: mode, visible: true };
+                if (mode === 'slider') {
+                  const rawMin = params.sliderMin !== undefined ? params.sliderMin : params.slider_min;
+                  const rawMax = params.sliderMax !== undefined ? params.sliderMax : params.slider_max;
+                  const hasMin = rawMin !== undefined && rawMin !== null && rawMin !== '';
+                  const hasMax = rawMax !== undefined && rawMax !== null && rawMax !== '';
+                  const currentMin = modeRecord && typeof modeRecord.sliderMin === 'number' ? modeRecord.sliderMin : 0;
+                  const currentMax = modeRecord && typeof modeRecord.sliderMax === 'number' ? modeRecord.sliderMax : 100;
+                  const nextMin = hasMin ? Number(rawMin) : currentMin;
+                  const nextMax = hasMax ? Number(rawMax) : currentMax;
+                  if (!isFinite(nextMin) || !isFinite(nextMax)) {
+                    result = { success: false, error: 'slider_min and slider_max must be numbers.' };
+                    break;
+                  }
+                  if (nextMin >= nextMax) {
+                    result = { success: false, error: 'slider_min (' + nextMin + ') must be less than slider_max (' + nextMax + ').' };
+                    break;
+                  }
+                  update.sliderMin = nextMin;
+                  update.sliderMax = nextMax;
+                  const rawDiscrete = params.isDiscrete !== undefined ? params.isDiscrete : params.is_discrete;
+                  if (rawDiscrete !== undefined && rawDiscrete !== null) {
+                    update.isDiscrete = rawDiscrete === true || rawDiscrete === 'true';
+                  }
+                }
+                runtime.requestUpdateMonitor(update);
+                flushMonitorUpdates(vm);
+                const updatedRecord = runtime._monitorState && runtime._monitorState.map &&
+                  runtime._monitorState.map.get(modeFound.variable.id);
+                result = { success: true, data: Object.assign({
+                  name: modeFound.variable.name,
+                  owner: modeFound.owner.getName(),
+                  scope: modeFound.scope,
+                  mode: mode,
+                  visible: true
+                }, mode === 'slider' && updatedRecord ? {
+                  sliderMin: updatedRecord.sliderMin,
+                  sliderMax: updatedRecord.sliderMax,
+                  isDiscrete: updatedRecord.isDiscrete
+                } : {}) };
+              } catch (e) {
+                result = { success: false, error: 'Failed to set variable display mode: ' + (e && e.message ? e.message : String(e)) };
+              }
               break;
             }
             case 'clickStage': {
@@ -8289,6 +9560,12 @@ const DesktopHOC = function (WrappedComponent) {
       }, 200);
     }
     componentDidUpdate (prevProps, prevState) {
+      // NeoWarp AI：新建工程不沿用上一个工程的编号（默认工程是 JSON 加载，不会经过压缩包钩子）
+      if (this.props.loadingState !== prevProps.loadingState &&
+          (this.props.loadingState === LoadingState.FETCHING_NEW_DEFAULT ||
+           this.props.loadingState === LoadingState.LOADING_VM_NEW_DEFAULT)) {
+        setNeoWarpAIProjectId(null);
+      }
       if (this.props.projectChanged !== prevProps.projectChanged) {
         EditorPreload.setChanged(this.props.projectChanged);
       }
@@ -8438,34 +9715,118 @@ const DesktopHOC = function (WrappedComponent) {
         observer.observe(flyoutEl, { attributes: true, childList: true, subtree: true });
       }
     }
-    // NeoWarp: Serialize the whole project (code + every asset) as an sb3
-    // archive so collaborators receive costumes, backdrops and sounds too,
-    // not just md5 references they cannot resolve.
-    buildCollabProjectPayload () {
+    // NeoWarp: Build the payload for one collaboration broadcast. Two tiers:
+    // - fast path (ordinary edits): a plain project JSON snapshot — no zip,
+    //   no base64, no IPC of megabytes. Valid when every referenced asset has
+    //   already traveled to the room (asset fingerprint) and the change can
+    //   still be applied incrementally by peers (stage/global fields
+    //   unchanged since the last payload).
+    // - slow path (asset changes, session start, join requests): the full sb3
+    //   archive; it also refreshes the fingerprint so later edits go fast.
+    buildCollabProjectPayload (force) {
+      const vm = this.props.vm;
       return Promise.resolve()
-        .then(() => this.props.vm.saveProjectSb3('arraybuffer'))
-        .then((sb3) => ({format: COLLAB_PROJECT_FORMAT, data: arrayBufferToBase64(sb3)}))
+        .then(() => vm.toJSON())
+        .then((projectJSON) => {
+          let parsed = null;
+          let jsonIds = null;
+          try {
+            parsed = JSON.parse(projectJSON);
+          } catch (e) {
+            parsed = null;
+          }
+          if (parsed) jsonIds = collabCollectAssetIds(parsed);
+          const fingerprint = this._collabAssetFingerprint;
+          if (!force && jsonIds &&
+              collabAssetIdsCovered(fingerprint, jsonIds) &&
+              collabStageCompatibleForJSON(this._collabLastSentProject, parsed)) {
+            this._collabLastSentProject = parsed;
+            return {format: COLLAB_JSON_FORMAT, data: projectJSON};
+          }
+          return Promise.resolve(vm.saveProjectSb3('arraybuffer'))
+            .then((sb3) => {
+              // The archive embeds every asset this snapshot references, so
+              // what was just sent doubles as the new room fingerprint.
+              this._collabAssetFingerprint =
+                collabMergeAssetIds(this._collabAssetFingerprint, jsonIds);
+              this._collabLastSentProject = parsed;
+              return {format: COLLAB_PROJECT_FORMAT, data: arrayBufferToBase64(sb3)};
+            });
+        })
         .catch((error) => {
           // Fall back to bare JSON: syncing the code without assets still
           // beats not syncing at all.
           console.error('Collab: failed to build sb3 payload, falling back to JSON', error);
-          return this.props.vm.toJSON();
+          return vm.toJSON();
         });
     }
 
     // Decode a collaboration payload into what vm.loadProject accepts. Peers
-    // send {format:'sb3', data:<base64>} so assets travel along; a bare JSON
+    // send {format:'sb3', data:<base64>} (assets travel along) or
+    // {format:'json', data:<snapshot>} (assets resolve locally); a bare JSON
     // project (older peer, or the sb3 fallback) is still accepted.
     parseCollabProject (raw) {
       let project = raw;
       if (typeof project === 'string') {
         project = JSON.parse(project);
       }
-      if (project && typeof project === 'object' &&
-          project.format === COLLAB_PROJECT_FORMAT && project.data) {
-        return base64ToArrayBuffer(project.data);
+      if (project && typeof project === 'object') {
+        if (project.format === COLLAB_PROJECT_FORMAT && project.data) {
+          return base64ToArrayBuffer(project.data);
+        }
+        if (project.format === COLLAB_JSON_FORMAT && project.data) {
+          // Plain snapshot: no archive bytes. Assets are resolved from what
+          // this editor already loaded (see collabBuildLocalAssetZip); the
+          // sender only omits them when the room fingerprint covers them.
+          if (typeof project.data === 'string') return JSON.parse(project.data);
+          return project.data;
+        }
       }
       return project;
+    }
+
+    // Build a zip-like shim over every asset currently loaded in this editor
+    // (costumes, backdrops and sounds of all targets). sb3.deserialize looks
+    // up entries by "<md5>.<ext>" and reads them as uint8array — plain JSON
+    // snapshots resolve their assets through this shim instead of archive
+    // bytes that do not exist on this side.
+    collabBuildLocalAssetZip () {
+      const runtime = this.props.vm.runtime;
+      const assets = new Map();
+      const collect = list => {
+        for (const item of (list || [])) {
+          if (item && item.asset && item.asset.assetId && item.asset.data) {
+            assets.set(item.asset.assetId, item.asset);
+          }
+        }
+      };
+      for (const target of runtime.targets || []) {
+        if (!target || !target.sprite) continue;
+        collect(target.sprite.costumes);
+        collect(target.sprite.sounds);
+      }
+      return {
+        file (name) {
+          if (typeof name !== 'string') return null;
+          const dot = name.lastIndexOf('.');
+          const id = dot > 0 ? name.slice(0, dot) : name;
+          const asset = assets.get(id);
+          if (!asset) return null;
+          return {
+            async (type) {
+              const data = asset.data;
+              if (type === 'uint8array') {
+                return data instanceof Uint8Array ? data : new Uint8Array(data);
+              }
+              if (type === 'arraybuffer') {
+                const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+                return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+              }
+              return data;
+            }
+          };
+        }
+      };
     }
 
     // NeoWarp: Apply a project state received from a collaborator.
@@ -8606,11 +9967,31 @@ const DesktopHOC = function (WrappedComponent) {
         }
       }
 
+      // An sb3 archive that made it here delivers the room's assets: remember
+      // them so later plain JSON updates resolve locally. Plain JSON payloads
+      // carry no assets and never change the fingerprint.
+      if (zip) {
+        const arrived = collabCollectAssetIds(projectJSON);
+        if (arrived) {
+          this._collabAssetFingerprint =
+            collabMergeAssetIds(this._collabAssetFingerprint, arrived);
+        }
+      }
+
       let plan = null;
       try {
         plan = this.collabBuildApplyPlan(projectJSON, zip, localJSON);
       } catch (error) {
         console.error('Collab: incremental diff failed, falling back to reload', error);
+      }
+      if (plan && !plan.fullLoad && !zip) {
+        // Plain JSON snapshot: the deserializer gets assets through a shim
+        // over everything this editor has already loaded (guaranteed by the
+        // room fingerprint), instead of archive bytes that don't exist here.
+        const localZip = this.collabBuildLocalAssetZip();
+        for (const op of plan.ops || []) {
+          if (op.op === 'add' || op.op === 'replace') op.zip = localZip;
+        }
       }
       if (plan && !plan.fullLoad) {
         if (plan.noop) return; // identical state: no churn, no echo
@@ -8660,6 +10041,11 @@ const DesktopHOC = function (WrappedComponent) {
           }
         }, 300);
         return;
+      }
+      if (!zip) {
+        // Bare JSON full reload: assets cannot travel in this payload, so
+        // anything the fingerprint missed will load as gray placeholders.
+        console.warn('Collab: full reload needed on a plain JSON payload; assets may be incomplete');
       }
       this.collabFullLoad(raw);
     }
@@ -8936,7 +10322,10 @@ const DesktopHOC = function (WrappedComponent) {
         clearTimeout(this._collabSyncTimer);
         this._collabSyncTimer = null;
       }
+      // 协作整包重载沿用本机工程编号，不被对方压缩包里的 NeoWarpAI 编号覆盖
+      vm.__neowarpAISuppressProjectIdFromArchive = true;
       vm.loadProject(project).then(() => {
+        vm.__neowarpAISuppressProjectIdFromArchive = false;
         this._collabApplyingRemote = false;
         // Keep the user on the sprite they were editing before the reload
         if (previousName) {
@@ -8958,6 +10347,7 @@ const DesktopHOC = function (WrappedComponent) {
           }
         }, 1200);
       }).catch(() => {
+        vm.__neowarpAISuppressProjectIdFromArchive = false;
         this._collabApplyingRemote = false;
         this._collabLoadingProject = false;
       });
@@ -9349,6 +10739,7 @@ const DesktopHOC = function (WrappedComponent) {
     onLoadingStarted: PropTypes.func.isRequired,
     onRequestNewProject: PropTypes.func.isRequired,
     onSetFileHandle: PropTypes.func.isRequired,
+    onMarkProjectChanged: PropTypes.func,
     onSetReduxUsername: PropTypes.func.isRequired,
     onSetViewOnly: PropTypes.func.isRequired,
     onSetFullScreen: PropTypes.func.isRequired,
@@ -9391,6 +10782,7 @@ const DesktopHOC = function (WrappedComponent) {
     onRequestNewProject: () => dispatch(requestNewProject(false)),
     onSetFileHandle: fileHandle => dispatch(setFileHandle(fileHandle)),
     onProjectUnchanged: () => dispatch(setProjectUnchanged()),
+    onMarkProjectChanged: () => dispatch(setProjectChanged()),
     onSetReduxUsername: username => dispatch(setUsername(username)),
     onSetViewOnly: isViewOnly => dispatch(setViewOnly(isViewOnly)),
     onSetFullScreen: isFullScreen => dispatch(setFullScreen(isFullScreen)),

@@ -54,11 +54,42 @@ const getTargets = project =>
 const getSpriteTargets = project =>
   getTargets(project).filter(target => isPlainObject(target) && target.isStage !== true);
 
+// 迭代式稳定序列化（键排序）：与递归版本输出一致，但不会因恶意构造的
+// 超深嵌套工程 JSON 触发栈溢出（那会变成主进程未捕获异常）。
 const stableStringify = value => {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
+  const out = [];
+  const stack = [{value}];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (Object.prototype.hasOwnProperty.call(item, 'text')) {
+      out.push(item.text);
+      continue;
+    }
+    const current = item.value;
+    if (current === null || typeof current !== 'object') {
+      const primitive = JSON.stringify(current);
+      out.push(primitive === undefined ? '' : primitive);
+      continue;
+    }
+    if (Array.isArray(current)) {
+      out.push('[');
+      stack.push({text: ']'});
+      for (let i = current.length - 1; i >= 0; i--) {
+        stack.push({value: current[i]});
+        if (i > 0) stack.push({text: ','});
+      }
+      continue;
+    }
+    const keys = Object.keys(current).sort();
+    out.push('{');
+    stack.push({text: '}'});
+    for (let i = keys.length - 1; i >= 0; i--) {
+      stack.push({value: current[keys[i]]});
+      stack.push({text: `${JSON.stringify(keys[i])}:`});
+      if (i > 0) stack.push({text: ','});
+    }
+  }
+  return out.join('');
 };
 
 // 角色内容指纹刻意忽略 name：改名只是换名字，被删掉的内容不可能以另一种

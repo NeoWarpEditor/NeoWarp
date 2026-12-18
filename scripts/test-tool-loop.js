@@ -12,7 +12,6 @@
  *   - a tool call whose arguments are not valid JSON gets an error result that says so,
  *     instead of being run with empty arguments (F-2)
  *   - a call that fails twice in a row unchanged gets a hint to change approach (F-3)
- *   - the number of tool rounds per turn is limited (F-3)
  *
  *   node scripts/test-tool-loop.js
  */
@@ -36,7 +35,6 @@ const block = HTML.slice(start, end + '\n                    flushReadBatch();'.
 const roStart = HTML.indexOf('var READ_ONLY_TOOLS = {');
 const roEnd = HTML.indexOf('};', roStart);
 const READ_ONLY_TOOLS = new Function(HTML.slice(roStart, roEnd + 2) + '; return READ_ONLY_TOOLS;')();
-const MAX_ROUNDS = Number((HTML.match(/var MAX_TOOL_ROUNDS_PER_TURN = (\d+);/) || [0, 0])[1]);
 
 /** Run one batch of tool calls through the real code with a stubbed executeToolCall. */
 function runBatch (toolCalls, behaviour) {
@@ -113,7 +111,7 @@ runBatch([
     check('arguments that are not an object are refused', /must be a JSON object/.test(out.results[0].result.error || ''),
         JSON.stringify(out.results[0].result));
 
-    console.log('--- repeated failures and limits (F-3) ---');
+    console.log('--- repeated failures (F-3) ---');
     return runBatch([failingCall]);
 }).then(out => {
     check('the first failure carries no hint', out.results[0].result.hint === undefined, JSON.stringify(out.results[0].result));
@@ -124,8 +122,6 @@ runBatch([
         /failed 2 times in a row/.test(out.results[0].result.hint || ''), JSON.stringify(out.results[0].result));
     check('the first of those two rounds still had no hint', out.firstHint === undefined, String(out.firstHint));
     check('the tool was actually called every time', out.calls === 2, String(out.calls));
-    check('the number of tool rounds per turn is limited', MAX_ROUNDS >= 10 && MAX_ROUNDS <= 100,
-        'MAX_TOOL_ROUNDS_PER_TURN = ' + MAX_ROUNDS);
     check('tools that change the project or wait are not treated as read-only',
         !READ_ONLY_TOOLS.click_green_flag && !READ_ONLY_TOOLS.execute_operations &&
         !READ_ONLY_TOOLS.pause_output && !READ_ONLY_TOOLS.add_sprite,

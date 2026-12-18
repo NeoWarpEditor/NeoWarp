@@ -11,7 +11,7 @@ const MAGIC_STRING = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 // PAKE: someone who records a handshake can still mount an offline dictionary
 // attack at PBKDF2 cost, and ws:// provides no transport encryption. A long,
 // random room password and a trusted LAN remain the real security boundary.
-const AUTH_PROTOCOL_VERSION = 2;
+const AUTH_PROTOCOL_VERSION = 3;
 const AUTH_KDF_ITERATIONS = 210000;
 const AUTH_NONCE_BYTES = 32;
 const AUTH_SALT_BYTES = 16;
@@ -23,6 +23,40 @@ const AUTH_IP_BLOCK_MS = 60000;
 const AUTH_FAILURE_DELAY_MS = 400;
 const AUTH_HEX_PROOF = /^[0-9a-f]{64}$/i;
 
+// 资源与连接边界
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
+const MAX_CONNECTIONS = 64;
+const MAX_CONNECTIONS_PER_IP = 16;
+const MAX_UNAUTHENTICATED_CONNECTIONS = 32;
+const MAX_UNAUTHENTICATED_BUFFER_BYTES = 16 * 1024;
+const DISCOVER_RATE_WINDOW_MS = 60 * 1000;
+const DISCOVER_RATE_MAX = 60;
+
+// 会话密钥：由双方共享的 PBKDF2 密钥与一次性 nonce 派生，每个连接不同。
+// 握手完成后的每一条消息都附带基于该密钥的 HMAC，阻止中间人注入或篡改帧。
+const deriveSessionKey = (key, nonce) =>
+  crypto.createHmac('sha256', key).update(nonce).update(':session').digest();
+
+// 先序列化原始对象再在末尾追加 mac 字段；接收端移除 mac 后按同样键序
+// 重新序列化即可还原签名原文。
+const signMessage = (sessionKey, message) => {
+  const raw = JSON.stringify(message);
+  const mac = crypto.createHmac('sha256', sessionKey).update(raw).digest('hex');
+  return `${raw.slice(0, -1)},"mac":"${mac}"}`;
+};
+
+const verifyMessage = (sessionKey, message) => {
+  if (!sessionKey || !message || typeof message !== 'object') return false;
+  const mac = typeof message.mac === 'string' ? message.mac : '';
+  if (!AUTH_HEX_PROOF.test(mac)) return false;
+  delete message.mac;
+  const raw = JSON.stringify(message);
+  const expected = crypto.createHmac('sha256', sessionKey).update(raw).digest();
+  const given = Buffer.from(mac, 'hex');
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+};
+
 // WebSocket opcodes
 const OPCODE_CONTINUATION = 0x0;
 const OPCODE_TEXT = 0x1;
@@ -32,12 +66,14 @@ const OPCODE_PING = 0x9;
 const OPCODE_PONG = 0xA;
 
 class CollaborationServer {
-  constructor ({ password, port, permissions, hostName, hostAvatar, heartbeatIntervalMs, heartbeatTimeoutMs, authTimeoutMs }) {
+  constructor ({ password, port, permissions, hostName, hostAvatar, host, heartbeatIntervalMs, heartbeatTimeoutMs, authTimeoutMs }) {
     this.password = password == null ? '' : String(password);
     this.port = port;
     this.permissions = permissions;
     this.hostName = hostName || '主机';
     this.hostAvatar = hostAvatar || '🏠';
+    // 绑定到指定局域网地址而不是所有网卡；为空时回退到 Node 默认行为
+    this.host = host || null;
     // 稳定唯一的房间 ID：主机可能在多个网卡 IP 上同时响应发现请求，
     // 发现阶段用它区分「同一个房间的多条记录」与「不同的房间」
     this.id = crypto.randomUUID();
@@ -49,11 +85,14 @@ class CollaborationServer {
     this.authTimeoutMs = authTimeoutMs || 30000;
     // Frames larger than this are treated as hostile and the socket dropped.
     this.maxBufferBytes = 64 * 1024 * 1024;
+    // 未认证连接只应该发送很小的认证消息，缓冲上限单独收紧
+    this.maxUnauthenticatedBufferBytes = MAX_UNAUTHENTICATED_BUFFER_BYTES;
     this.server = null;
     this.heartbeatTimer = null;
     this.clients = new Map(); // socket -> client info
     this.clientCounter = 0;
     this.authFailuresByIp = new Map(); // ip -> { count, blockedUntil, lastFailure }
+    this.discoverRequestsByIp = new Map(); // ip -> { windowStart, count }
     this.onClientJoin = null;
     this.onClientLeave = null;
     this.onChatMessage = null;
@@ -116,14 +155,14 @@ class CollaborationServer {
   // Host calls this to broadcast project JSON to all clients (or a specific client)
   broadcastProject (projectJson, targetUsername) {
     this.rememberHostProject(projectJson);
-    const data = JSON.stringify({
+    const data = {
       type: 'project-update',
       project: projectJson
-    });
+    };
     for (const client of this.clients.values()) {
       if (!client.authenticated) continue;
       if (targetUsername && client.username !== targetUsername) continue;
-      this.sendToClient(client, data);
+      this.sendSecure(client, data);
     }
   }
 
@@ -155,7 +194,12 @@ class CollaborationServer {
   // 权限检查：只信已认证身份是不够的，客户端可以绕过渲染层的 UI 包装直接
   // 发送任意工程快照。
   authorizeParticipantProjectUpdate (payload) {
-    const decoded = decodeProjectPayload(payload);
+    let decoded;
+    try {
+      decoded = decodeProjectPayload(payload);
+    } catch (e) {
+      decoded = {error: '解析失败'};
+    }
     if (decoded.error) {
       return {
         allowed: false,
@@ -179,11 +223,22 @@ class CollaborationServer {
       };
     }
 
-    const decision = evaluateProjectUpdate({
-      previous,
-      next: decoded.projectJSON,
-      permissions: this.permissions
-    });
+    let decision;
+    try {
+      decision = evaluateProjectUpdate({
+        previous,
+        next: decoded.projectJSON,
+        permissions: this.permissions
+      });
+    } catch (e) {
+      decision = {
+        allowed: false,
+        reason: 'invalid-project',
+        message: '项目数据无效，已拒绝同步',
+        operations: [],
+        violations: []
+      };
+    }
     if (!decision.allowed) return decision;
 
     // 通过检查的快照成为新的权威状态，后续更新与它比较。
@@ -197,12 +252,12 @@ class CollaborationServer {
       `[collaboration] project-update from ${client.username} rejected (${decision.reason}): ${decision.message}`
     );
 
-    this.sendToClient(client, JSON.stringify({
+    this.sendSecure(client, {
       type: 'project-update-rejected',
       reason: decision.reason,
       message: decision.message,
       operations: decision.violations.map(violation => violation.operation)
-    }));
+    });
 
     if (this.onProjectUpdateRejected) {
       this.onProjectUpdateRejected(client.username, decision);
@@ -223,30 +278,62 @@ class CollaborationServer {
         resolve({ success: false, error: '请先设置房间密码' });
         return;
       }
+      if (this.password.length < MIN_PASSWORD_LENGTH) {
+        resolve({ success: false, error: `房间密码至少需要 ${MIN_PASSWORD_LENGTH} 个字符` });
+        return;
+      }
+      if (this.password.length > MAX_PASSWORD_LENGTH) {
+        resolve({ success: false, error: '房间密码过长' });
+        return;
+      }
 
       this.server = http.createServer((req, res) => {
-        // Discovery endpoint: GET /discover or ?discover=1
-        let pathParts = req.url || '';
         try {
-          const parsed = new URL(pathParts, `http://${req.headers.host || 'localhost'}`);
+          // Discovery endpoint: GET /discover or ?discover=1
+          const pathParts = req.url || '';
+          const ip = (req.socket && req.socket.remoteAddress) || '';
+          const parsed = new URL(pathParts, 'http://localhost');
           if (parsed.pathname === '/discover' || parsed.searchParams.get('discover') === '1') {
+            const now = Date.now();
+            const entry = this.discoverRequestsByIp.get(ip);
+            if (entry && now - entry.windowStart < DISCOVER_RATE_WINDOW_MS) {
+              entry.count += 1;
+              if (entry.count > DISCOVER_RATE_MAX) {
+                res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ok: false, error: 'too many requests'}));
+                return;
+              }
+            } else {
+              this.discoverRequestsByIp.set(ip, {windowStart: now, count: 1});
+            }
+            // 不附带 CORS 宽源头：仅本机主进程的发现扫描需要读取，阻止任意网页探测。
             const info = this.getDiscoveryInfo();
             res.writeHead(200, {
               'Content-Type': 'application/json; charset=utf-8',
-              'Access-Control-Allow-Origin': '*'
+              'X-Content-Type-Options': 'nosniff'
             });
             res.end(JSON.stringify(info));
             return;
           }
+          res.writeHead(404, { 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff' });
+          res.end('NeoWarp Collaboration Server');
         } catch (e) {
-          // fall through to plain text
+          try {
+            res.writeHead(400, { 'Content-Type': 'text/plain' });
+            res.end('Bad Request');
+          } catch (ignored) {
+            // ignore
+          }
         }
-        res.writeHead(200, { 'Content-Type': 'text/plain' });
-        res.end('NeoWarp Collaboration Server');
       });
 
       this.server.on('upgrade', (req, socket, head) => {
-        this.handleUpgrade(req, socket, head);
+        try {
+          this.handleUpgrade(req, socket, head);
+        } catch (error) {
+          console.error('[collaboration] upgrade failed:', error);
+          try { socket.destroy(); } catch (e) {}
+        }
       });
 
       let resolved = false;
@@ -261,12 +348,18 @@ class CollaborationServer {
         }
       });
 
-      this.server.listen(this.port, () => {
+      const onListening = () => {
         if (resolved) return;
         resolved = true;
         this.startHeartbeat();
         resolve({ success: true, port: this.port });
-      });
+      };
+
+      if (this.host) {
+        this.server.listen(this.port, this.host, onListening);
+      } else {
+        this.server.listen(this.port, onListening);
+      }
     });
   }
 
@@ -279,6 +372,12 @@ class CollaborationServer {
       socket.destroy();
       return;
     }
+    // 浏览器发起的 WebSocket 一定带 Origin，桌面端主进程的客户端不带。
+    // 直接拒绝带 Origin 的升级请求，阻止任意网页连接本机协作端口。
+    if (req.headers.origin) {
+      socket.destroy();
+      return;
+    }
     if (pathname !== '/' || req.headers['sec-websocket-version'] !== '13') {
       socket.destroy();
       return;
@@ -286,6 +385,21 @@ class CollaborationServer {
 
     const key = req.headers['sec-websocket-key'];
     if (!key) {
+      socket.destroy();
+      return;
+    }
+
+    // 连接数限制：总量、单 IP、未认证连接分别设上限，避免资源耗尽
+    const remoteIp = socket.remoteAddress || '';
+    let sameIpCount = 0;
+    let unauthenticatedCount = 0;
+    for (const existing of this.clients.values()) {
+      if (existing.ip === remoteIp) sameIpCount += 1;
+      if (!existing.authenticated) unauthenticatedCount += 1;
+    }
+    if (this.clients.size >= MAX_CONNECTIONS ||
+        sameIpCount >= MAX_CONNECTIONS_PER_IP ||
+        unauthenticatedCount >= MAX_UNAUTHENTICATED_CONNECTIONS) {
       socket.destroy();
       return;
     }
@@ -306,10 +420,11 @@ class CollaborationServer {
     const client = {
       id: clientId,
       socket: socket,
-      ip: socket.remoteAddress || '',
+      ip: remoteIp,
       username: null,
       avatar: null,
       authenticated: false,
+      sessionKey: null,
       buffer: Buffer.alloc(0),
       closed: false,
       lastSeen: Date.now(),
@@ -346,18 +461,26 @@ class CollaborationServer {
 
   handleData (client, data) {
     client.lastSeen = Date.now();
-    client.buffer = Buffer.concat([client.buffer, data]);
-    if (client.buffer.length > this.maxBufferBytes) {
+    try {
+      client.buffer = Buffer.concat([client.buffer, data]);
+      const limit = client.authenticated ? this.maxBufferBytes : this.maxUnauthenticatedBufferBytes;
+      if (client.buffer.length > limit) {
+        try { client.socket.destroy(); } catch (e) {}
+        return;
+      }
+
+      while (client.buffer.length >= 2) {
+        const frame = this.parseFrame(client.buffer);
+        if (!frame) break; // incomplete frame, wait for more data
+
+        client.buffer = client.buffer.slice(frame.bytesRead);
+        this.handleFrame(client, frame);
+      }
+    } catch (error) {
+      // 任何来自网络的数据处理异常都不能冒泡出 socket 事件回调，
+      // 否则会变成主进程未捕获异常导致协作退出/应用崩溃。
+      console.error('[collaboration] failed to handle data:', error);
       try { client.socket.destroy(); } catch (e) {}
-      return;
-    }
-
-    while (client.buffer.length >= 2) {
-      const frame = this.parseFrame(client.buffer);
-      if (!frame) break; // incomplete frame, wait for more data
-
-      client.buffer = client.buffer.slice(frame.bytesRead);
-      this.handleFrame(client, frame);
     }
   }
 
@@ -444,31 +567,55 @@ class CollaborationServer {
     } catch (e) {
       return;
     }
+    if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+      return;
+    }
 
+    try {
+      this.processMessage(client, message);
+    } catch (error) {
+      // 畸形/恶意载荷（含深嵌套 JSON）只能丢弃，不能变成主进程未捕获异常
+      console.error('[collaboration] failed to process message:', error);
+    }
+  }
+
+  processMessage (client, message) {
     // App-level liveness probe from participants (works even when the
     // OS-level connection appears healthy but the peer is unreachable).
     if (message.type === 'ping') {
       client.lastSeen = Date.now();
-      this.sendToClient(client, JSON.stringify({
-        type: 'pong',
-        onlineCount: this.getTotalOnlineCount()
-      }));
+      if (client.authenticated && !verifyMessage(client.sessionKey, message)) return;
+      const pong = { type: 'pong', onlineCount: this.getTotalOnlineCount() };
+      if (client.authenticated) {
+        this.sendSecure(client, pong);
+      } else {
+        this.sendToClient(client, JSON.stringify(pong));
+      }
       return;
     }
 
     if (message.type === 'auth-init') {
-      this.handleAuthInit(client, message);
+      if (!client.authenticated) this.handleAuthInit(client, message);
       return;
     }
 
     if (message.type === 'auth') {
-      // Deliberately not awaited: the KDF runs off the event loop and the
-      // socket may deliver more frames (or close) while it is computing.
-      this.handleAuthProof(client, message);
+      if (!client.authenticated) {
+        // Deliberately not awaited: the KDF runs off the event loop and the
+        // socket may deliver more frames (or close) while it is computing.
+        this.handleAuthProof(client, message).catch(error => {
+          console.error('[collaboration] auth failed:', error);
+        });
+      }
       return;
     }
 
     if (!client.authenticated) {
+      return;
+    }
+
+    // 认证后每一条消息都必须带有有效的会话密钥 MAC，否则视为中间人注入/篡改
+    if (!verifyMessage(client.sessionKey, message)) {
       return;
     }
 
@@ -486,17 +633,17 @@ class CollaborationServer {
       for (const otherClient of this.clients.values()) {
         if (otherClient === client) continue;
         if (!otherClient.authenticated) continue;
-        this.sendToClient(otherClient, JSON.stringify({
+        this.sendSecure(otherClient, {
           ...chatData,
           isSelf: false
-        }));
+        });
       }
 
       // Send back to sender with isSelf: true
-      this.sendToClient(client, JSON.stringify({
+      this.sendSecure(client, {
         ...chatData,
         isSelf: true
-      }));
+      });
 
       // Forward to host window (isSelf: false from host's perspective)
       if (this.onChatMessage) {
@@ -528,7 +675,7 @@ class CollaborationServer {
       for (const otherClient of this.clients.values()) {
         if (otherClient === client) continue;
         if (!otherClient.authenticated) continue;
-        this.sendToClient(otherClient, JSON.stringify(updateData));
+        this.sendSecure(otherClient, updateData);
       }
       // Forward to host window (host is not a WebSocket client)
       if (this.onProjectUpdate) {
@@ -542,6 +689,12 @@ class CollaborationServer {
   // secret is sent here, so a passive listener learns only that a join began.
   handleAuthInit (client, message) {
     if (client.authenticated) return;
+
+    // 协议版本不匹配的旧客户端无法参与会话帧签名校验，直接拒绝
+    if (message.version !== AUTH_PROTOCOL_VERSION) {
+      this.sendAuthFailure(client, '认证协议不兼容，请升级 NeoWarp', { destroy: true });
+      return;
+    }
 
     if (this.getAuthBlockRemaining(client.ip) > 0) {
       this.sendAuthFailure(client, '尝试次数过多，请稍后再试', { destroy: true });
@@ -580,6 +733,14 @@ class CollaborationServer {
 
     const challenge = client.authChallenge;
     client.authChallenge = null;
+
+    // 封禁必须在这里也检查：否则攻击者可以先大量连接领好 challenge，
+    // 再在封禁期内并发提交 proof，绕过每 IP 的失败次数限制并打满 KDF 线程池。
+    if (this.getAuthBlockRemaining(client.ip) > 0) {
+      this.sendAuthFailure(client, '尝试次数过多，请稍后再试', { destroy: true });
+      return;
+    }
+
     if (!challenge) {
       this.sendAuthFailure(client, '认证请求无效，请重试', { countFailure: true });
       return;
@@ -621,6 +782,7 @@ class CollaborationServer {
 
     this.authFailuresByIp.delete(client.ip);
     client.authenticated = true;
+    client.sessionKey = deriveSessionKey(key, challenge.nonce);
     if (client.authTimeout) {
       clearTimeout(client.authTimeout);
       client.authTimeout = null;
@@ -629,8 +791,9 @@ class CollaborationServer {
     client.username = this.getUniqueUsername(client.authNickname || `用户-${num}`);
     client.avatar = client.authAvatar || '👤';
 
-    // The client also verifies this proof, so a peer that merely relays the
-    // handshake cannot impersonate the host without knowing the password.
+    // The client also verifies this proof. 注意：单次握手校验不能阻止
+    // 中间人把真实主机的 challenge/proof 原样转发（中继攻击），真正防注入
+    // 依赖握手后每条消息的 sessionKey HMAC（见 processMessage/sendSecure）。
     const serverProof = crypto.createHmac('sha256', key).update(challenge.nonce).update(':server').digest('hex');
 
     this.sendToClient(client, JSON.stringify({
@@ -649,13 +812,13 @@ class CollaborationServer {
     // Tell the other clients about the new member
     for (const otherClient of this.clients.values()) {
       if (otherClient === client || !otherClient.authenticated) continue;
-      this.sendToClient(otherClient, JSON.stringify({
+      this.sendSecure(otherClient, {
         type: 'member-joined',
         username: client.username,
         avatar: client.avatar,
         onlineCount: this.getTotalOnlineCount(),
         members: this.getRoster()
-      }));
+      });
     }
 
     if (this.onClientJoin) {
@@ -739,6 +902,18 @@ class CollaborationServer {
     }
   }
 
+  // 认证成功后的所有消息都走这里：附加会话密钥 HMAC，供接收端校验来源与完整性
+  sendSecure (client, message) {
+    if (client.closed || !client.sessionKey) return;
+    let signed;
+    try {
+      signed = signMessage(client.sessionKey, message);
+    } catch (e) {
+      return;
+    }
+    this.sendToClient(client, signed);
+  }
+
   sendFrame (socket, opcode, payload) {
     const payloadLength = payload.length;
     let header;
@@ -764,10 +939,9 @@ class CollaborationServer {
   }
 
   broadcast (message) {
-    const data = JSON.stringify(message);
     for (const client of this.clients.values()) {
       if (client.authenticated) {
-        this.sendToClient(client, data);
+        this.sendSecure(client, message);
       }
     }
   }
@@ -782,6 +956,9 @@ class CollaborationServer {
         const expired = (entry.blockedUntil || 0) <= now;
         const idle = now - (entry.lastFailure || 0) > 10 * 60 * 1000;
         if (expired && idle) this.authFailuresByIp.delete(ip);
+      }
+      for (const [ip, entry] of this.discoverRequestsByIp) {
+        if (now - entry.windowStart > DISCOVER_RATE_WINDOW_MS) this.discoverRequestsByIp.delete(ip);
       }
 
       for (const client of Array.from(this.clients.values())) {
@@ -832,12 +1009,12 @@ class CollaborationServer {
       // Notify remaining clients so their member list stays accurate
       for (const otherClient of this.clients.values()) {
         if (!otherClient.authenticated) continue;
-        this.sendToClient(otherClient, JSON.stringify({
+        this.sendSecure(otherClient, {
           type: 'member-left',
           username: username,
           onlineCount: this.getTotalOnlineCount(),
           members: this.getRoster()
-        }));
+        });
       }
       if (this.onClientLeave) {
         this.onClientLeave(username);
@@ -849,14 +1026,14 @@ class CollaborationServer {
     return new Promise((resolve) => {
       this.stopHeartbeat();
 
-      const endMessage = JSON.stringify({
+      const endMessage = {
         type: 'collaboration-ended',
         reason: 'host-ended'
-      });
+      };
 
       for (const client of this.clients.values()) {
         try {
-          this.sendToClient(client, endMessage);
+          this.sendSecure(client, endMessage);
           client.closed = true;
           client.socket.destroy();
         } catch (e) {
@@ -881,5 +1058,11 @@ class CollaborationServer {
     });
   }
 }
+
+CollaborationServer.AUTH_PROTOCOL_VERSION = AUTH_PROTOCOL_VERSION;
+CollaborationServer.AUTH_KDF_ITERATIONS = AUTH_KDF_ITERATIONS;
+CollaborationServer.deriveSessionKey = deriveSessionKey;
+CollaborationServer.signMessage = signMessage;
+CollaborationServer.verifyMessage = verifyMessage;
 
 module.exports = CollaborationServer;

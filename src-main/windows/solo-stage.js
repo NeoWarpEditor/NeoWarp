@@ -69,10 +69,35 @@ class SoloStageWindow extends AbstractWindow {
       }
     });
 
+    // 可见性变化（最小化/还原/隐藏/显示）上报给宿主：舞台窗口不可见时，
+    // 编辑器把画面流降到预览档（低分辨率低帧率），重新可见时恢复
+    const reportVisibility = (visible) => {
+      if (this.soloWindow) {
+        this.soloWindow.handleStageWindowVisibility(visible);
+      }
+    };
+    this.window.on('minimize', () => reportVisibility(false));
+    this.window.on('restore', () => reportVisibility(true));
+    this.window.on('hide', () => reportVisibility(false));
+    this.window.on('show', () => reportVisibility(true));
+
     this.ipc.on('solo-stage-window-ready', () => {
       this.isReady = true;
       // 开窗后同步一次运行状态，按钮图标才能摆到正确的档位
       this.soloWindow.queryStageRunState();
+      // 显式同步可见状态：出图档位以「舞台窗口可见」为准，不依赖 'show' 事件时序
+      this.soloWindow.handleStageWindowVisibility(true);
+      // 请求编辑器立刻补一帧 + 重发覆盖层：静止的工程也要有画面
+      // （旧实现里快照要等下一次舞台重绘，静止时舞台窗口一直空白）
+      this.soloWindow.requestStageRefresh();
+    });
+
+    // 舞台页面上报的显示区设备像素尺寸（resize / DPR 变化时更新）
+    this.ipc.on('solo-stage-window-size', (event, size) => {
+      if (event.sender !== this.window.webContents) return;
+      if (this.soloWindow) {
+        this.soloWindow.handleStageAreaSize(size);
+      }
     });
 
     this.ipc.on('solo-stage-window-control', (event, action) => {

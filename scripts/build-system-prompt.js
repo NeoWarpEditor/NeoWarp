@@ -106,6 +106,10 @@ exactly. When the project has extensions loaded, their blocks are listed under
 - position "body_end"   → as the last block inside the anchor C-block's body
 - add "branch":"else" with body_start/body_end to target the else branch of control_if_else
 - "blocks" is body DSL text; it must NOT start with a hat block
+- Several insert_blocks calls on the same anchor: each batch lands directly below the anchor,
+  so a later call inserts ABOVE what an earlier call inserted. To append at the end of a
+  script, anchor on that script's last block — the change summary of the previous operation
+  lists the tids of the blocks it created.
 Use this instead of add_script whenever the user asks to add something to existing code —
 it keeps one script instead of leaving a second disconnected stack on the workspace.
 
@@ -246,7 +250,9 @@ not need a follow-up get_list just to confirm what happened.
 
 === OTHER TOOLS ===
 Project & code: get_project_info, get_sprite_scripts, click_green_flag, run_project,
-stop_project, get_runtime_state, rename_project, set_stage_size, get_stage_screenshot.
+stop_project, get_runtime_state, rename_project, set_stage_size, get_stage_screenshot,
+get_stage_all_screenshot.
+Stage display: set_monitor_position, set_variable_monitor_mode.
 Sprites: list_sprites, add_sprite, add_sprite_from_url, duplicate_sprite, rename_sprite,
 delete_sprite, set_sprite_property, change_costume, add_costume_from_url,
 add_backdrop, change_backdrop.
@@ -263,6 +269,19 @@ get_system_info, pause_output, ask_user.
 - add_costume_from_url / add_sprite_from_url: add art from an image URL
 - get_stage_screenshot: capture the stage as a PNG; for vision models it is added to the
   conversation as an image so you can look at the result of your own changes
+- get_stage_all_screenshot: like get_stage_screenshot, but also draws the on-stage overlays
+  the plain snapshot cannot see: variable readouts (normal / large / slider), list monitors
+  and the ask-and-wait question input box. Use it when the user talks about what is shown
+  on the stage (monitors, lists, sliders, a question prompt) or after repositioning monitors.
+- set_monitor_position: move a variable or list display box to x, y in stage pixels measured
+  from the top-left corner of the stage (default stage is 480x360; x=5, y=5 is top-left).
+  Omit sprite_name for global (Stage) variables/lists, pass it for sprite-local ones.
+  Variables and lists are moved independently by name (name, x, y required; is_list optional
+  to force the type). The position is saved with the project; hidden monitors are shown.
+- set_variable_monitor_mode: set a variable's on-stage display to "default" (normal label +
+  value readout), "large" (big value readout) or "slider" (label + value + draggable slider).
+  In slider mode optionally pass slider_min, slider_max and is_discrete (defaults 0..100,
+  whole steps). The monitor is shown if hidden. Lists always use the list box.
 - run_project: click the green flag, let the project run for "seconds", then return its
   runtime state. stop_project stops every script. get_runtime_state returns the same state
   (variables, lists, sprite positions, timer, answer, monitors, whether it is running)
@@ -292,7 +311,8 @@ After changing a project, check that it behaves as intended instead of assuming 
   Pass stop:true to stop the project afterwards.
 - get_runtime_state reads the same state without starting or stopping anything;
   stop_project stops all scripts.
-- get_stage_screenshot shows what the stage looks like (for vision models).
+- get_stage_screenshot shows what the stage looks like (for vision models);
+  get_stage_all_screenshot also shows variable/list display boxes and the question input box.
 Each applied operation comes with a summary of the scripts it changed, before and after:
 read it, because a block that landed in the wrong place is visible there right away.
 

@@ -12944,6 +12944,29 @@ index 5bf1e6d..0365b76 100644
  }
  
  .header-item {
+diff --git a/node_modules/scratch-gui/src/components/monitor/monitor.jsx b/node_modules/scratch-gui/src/components/monitor/monitor.jsx
+index 1db8f33..8ad1995 100644
+--- a/node_modules/scratch-gui/src/components/monitor/monitor.jsx
++++ b/node_modules/scratch-gui/src/components/monitor/monitor.jsx
+@@ -48,6 +48,7 @@ const MonitorComponent = props => (
+         id={`monitor-${props.id}`}
+     >
+         <Draggable
++            key={`${props.x},${props.y}`} // NeoWarp: 坐标变化时重挂载，清除拖动残留下的内部位移
+             bounds=".monitor-overlay" // Class for monitor container
+             cancel=".no-drag" // Class used for slider input to prevent drag
+             defaultClassNameDragging={styles.dragging}
+@@ -157,7 +158,9 @@ MonitorComponent.propTypes = {
+     onSetModeToLarge: PropTypes.func,
+     onSetModeToSlider: PropTypes.func,
+     onSliderPromptOpen: PropTypes.func,
+-    theme: PropTypes.instanceOf(Theme).isRequired
++    theme: PropTypes.instanceOf(Theme).isRequired,
++    x: PropTypes.number,
++    y: PropTypes.number
+ };
+ 
+ MonitorComponent.defaultProps = {
 diff --git a/node_modules/scratch-gui/src/components/prompt/prompt.css b/node_modules/scratch-gui/src/components/prompt/prompt.css
 index 1404ae7..77133c0 100644
 --- a/node_modules/scratch-gui/src/components/prompt/prompt.css
@@ -15588,6 +15611,89 @@ index 6500fa8..c8673b4 100644
  
  Menu.propTypes = {
      children: PropTypes.node,
+diff --git a/node_modules/scratch-gui/src/containers/monitor.jsx b/node_modules/scratch-gui/src/containers/monitor.jsx
+index e9025f5..d917b8e 100644
+--- a/node_modules/scratch-gui/src/containers/monitor.jsx
++++ b/node_modules/scratch-gui/src/containers/monitor.jsx
+@@ -5,7 +5,7 @@ import {injectIntl, intlShape, defineMessages} from 'react-intl';
+ 
+ import monitorAdapter from '../lib/monitor-adapter.js';
+ import MonitorComponent, {monitorModes} from '../components/monitor/monitor.jsx';
+-import {addMonitorRect, getInitialPosition, resizeMonitorRect, removeMonitorRect} from '../reducers/monitor-layout';
++import {addMonitorRect, getInitialPosition, moveMonitorRect, resizeMonitorRect, removeMonitorRect} from '../reducers/monitor-layout';
+ import {getVariable, setVariableValue} from '../lib/variable-utils';
+ import importCSV from '../lib/import-csv';
+ import downloadBlob from '../lib/download-blob';
+@@ -58,13 +58,9 @@ class Monitor extends React.Component {
+     componentDidMount () {
+         let rect;
+ 
+-        const isNum = num => typeof num === 'number' && !isNaN(num);
+-
+-        // Load the VM provided position if not loaded already
+-        // If a monitor has numbers for the x and y positions, load the saved position.
+-        // Otherwise, auto-position the monitor.
+-        if (isNum(this.props.x) && isNum(this.props.y) &&
+-            !this.props.monitorLayout.savedMonitorPositions[this.props.id]) {
++        // NeoWarp: 只要 VM 给出了数值坐标就优先采用（AI 工具/协作/重载工程可能
++        // 改写位置，旧的 savedMonitorPositions 会过期）；只有坐标为 null 时才自动排位。
++        if (isNum(this.props.x) && isNum(this.props.y)) {
+             rect = {
+                 upperStart: {x: this.props.x, y: this.props.y},
+                 lowerEnd: {x: this.props.x + this.element.offsetWidth, y: this.props.y + this.element.offsetHeight}
+@@ -97,7 +93,17 @@ class Monitor extends React.Component {
+         }
+         return false;
+     }
+-    componentDidUpdate () {
++    componentDidUpdate (prevProps) {
++        // NeoWarp: 监视器位置可能从 VM 侧被改写（AI 工具、协作同步），props.x/y 变化时
++        // 把新位置同步到 DOM 和布局表；Draggable 的 key 跟随坐标，重挂载会清掉拖动残留位移。
++        if (isNum(this.props.x) && isNum(this.props.y) &&
++            (this.props.x !== prevProps.x || this.props.y !== prevProps.y)) {
++            if (this.element) {
++                this.element.style.top = `${this.props.y}px`;
++                this.element.style.left = `${this.props.x}px`;
++            }
++            this.props.moveMonitorRect(this.props.id, this.props.x, this.props.y);
++        }
+         // tw: if monitor is not draggable (ie. not in editor), do not calculate size of monitor for performance
+         if (!this.props.draggable) {
+             return;
+@@ -227,6 +233,8 @@ class Monitor extends React.Component {
+                     targetId={this.props.targetId}
+                     theme={this.props.theme}
+                     width={this.props.width}
++                    x={this.props.x}
++                    y={this.props.y}
+                     onDragEnd={this.handleDragEnd}
+                     onExport={isList ? this.handleExport : null}
+                     onImport={isList ? this.handleImport : null}
+@@ -252,6 +260,7 @@ Monitor.propTypes = {
+     max: PropTypes.number,
+     min: PropTypes.number,
+     mode: PropTypes.oneOf(['default', 'slider', 'large', 'list']),
++    moveMonitorRect: PropTypes.func.isRequired,
+     monitorLayout: PropTypes.shape({
+         monitors: PropTypes.object, // eslint-disable-line react/forbid-prop-types
+         savedMonitorPositions: PropTypes.object // eslint-disable-line react/forbid-prop-types
+@@ -281,6 +290,8 @@ Monitor.propTypes = {
+ Monitor.defaultProps = {
+     theme: Theme.light
+ };
++const isNum = num => typeof num === 'number' && !isNaN(num);
++
+ const mapStateToProps = state => ({
+     monitorLayout: state.scratchGui.monitorLayout,
+     theme: state.scratchGui.theme.theme,
+@@ -291,6 +302,7 @@ const mapStateToProps = state => ({
+ const mapDispatchToProps = dispatch => ({
+     addMonitorRect: (id, rect, savePosition) =>
+         dispatch(addMonitorRect(id, rect.upperStart, rect.lowerEnd, savePosition)),
++    moveMonitorRect: (id, newX, newY) => dispatch(moveMonitorRect(id, newX, newY)),
+     resizeMonitorRect: (id, newWidth, newHeight) => dispatch(resizeMonitorRect(id, newWidth, newHeight)),
+     removeMonitorRect: id => dispatch(removeMonitorRect(id))
+ });
 diff --git a/node_modules/scratch-gui/src/containers/sb3-downloader.jsx b/node_modules/scratch-gui/src/containers/sb3-downloader.jsx
 index 9136001..fcf286e 100644
 --- a/node_modules/scratch-gui/src/containers/sb3-downloader.jsx

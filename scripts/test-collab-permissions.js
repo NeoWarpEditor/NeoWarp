@@ -6,6 +6,7 @@
 /* eslint-disable no-console */
 
 const AdmZip = require('adm-zip');
+const crypto = require('crypto');
 const {
   diffProjectStates,
   evaluateProjectUpdate
@@ -261,8 +262,9 @@ const runServerCase = ({permissions, next}) => {
   server.onProjectUpdate = data => forwarded.push(data);
   server.onProjectRequest = () => {};
 
-  const sender = {username: 'P1', authenticated: true, closed: false, lastResyncAt: 0};
-  const peer = {username: 'P2', authenticated: true, closed: false};
+  const sessionKey = crypto.randomBytes(32);
+  const sender = {username: 'P1', authenticated: true, closed: false, lastResyncAt: 0, sessionKey};
+  const peer = {username: 'P2', authenticated: true, closed: false, sessionKey};
   server.clients.set('p1-socket', sender);
   server.clients.set('p2-socket', peer);
 
@@ -270,7 +272,7 @@ const runServerCase = ({permissions, next}) => {
   server.broadcastProject(toSb3Payload(withTwoSprites));
   sent.length = 0;
 
-  server.handleMessage(sender, JSON.stringify({type: 'project-update', project: next}));
+  server.handleMessage(sender, CollaborationServer.signMessage(sessionKey, {type: 'project-update', project: next}));
   return {sent, forwarded};
 };
 
@@ -307,13 +309,114 @@ const noBaseline = (() => {
   const sent = [];
   server.sendToClient = (client, message) => sent.push({to: client.username, message});
   server.onProjectUpdate = () => { throw new Error('must not forward'); };
-  const sender = {username: 'P1', authenticated: true, closed: false, lastResyncAt: 0};
+  const sessionKey = crypto.randomBytes(32);
+  const sender = {username: 'P1', authenticated: true, closed: false, lastResyncAt: 0, sessionKey};
   server.clients.set('p1-socket', sender);
-  server.handleMessage(sender, JSON.stringify({type: 'project-update', project: onlyB}));
+  server.handleMessage(sender, CollaborationServer.signMessage(sessionKey, {type: 'project-update', project: onlyB}));
   return sent;
 })();
 check('尚未收到主机工程时拒绝更新',
   JSON.parse(noBaseline[0].message).reason, 'not-synchronized');
+
+/* ===== json 快照载荷 ===== */
+
+const decodedJsonText = decodeProjectPayload({format: 'json', data: JSON.stringify(base)});
+check('json 快照（文本）可解码', Boolean(decodedJsonText.projectJSON), true);
+check('json 快照解出的工程与原始一致',
+  JSON.stringify(decodedJsonText.projectJSON), JSON.stringify(base));
+
+const decodedJsonObj = decodeProjectPayload({format: 'json', data: base});
+check('json 快照（对象）可解码', Boolean(decodedJsonObj.projectJSON), true);
+
+check('json 快照内部 JSON 非法被拒绝',
+  Boolean(decodeProjectPayload({format: 'json', data: '{nope'}).error), true);
+check('json 快照缺少工程结构被拒绝',
+  Boolean(decodeProjectPayload({format: 'json', data: '{"hello":1}'}).error), true);
+check('json 快照缺舞台被拒绝',
+  Boolean(decodeProjectPayload({format: 'json', data: {targets: [sprite('NoStage')]}}).error), true);
+
+/* ===== 服务端集成：json 快照更新走同一套权限判定 ===== */
+
+const acceptedJSON = runServerCase({
+  permissions: {},
+  next: {format: 'json', data: JSON.stringify(editedB)}
+});
+check('json 快照的普通编辑交给主机', acceptedJSON.forwarded.length, 1);
+check('json 快照的普通编辑广播给其他参与者',
+  acceptedJSON.sent.filter(item => item.to === 'P2' && JSON.parse(item.message).type === 'project-update').length,
+  1);
+
+const deniedJSON = runServerCase({
+  permissions: {allowDeleteSprite: false},
+  next: {format: 'json', data: JSON.stringify(onlyB)}
+});
+check('json 快照的越权删除不会交给主机', deniedJSON.forwarded.length, 0);
+check('json 快照的越权删除会通知发送者',
+  deniedJSON.sent.filter(item => item.to === 'P1' && JSON.parse(item.message).type === 'project-update-rejected').length,
+  1);
+
+/* ===== 安全加固回归 ===== */
+
+// 畸形消息（null / 数组 / 原始值 / 非法 JSON）不得抛异常
+const crashServer = new CollaborationServer({
+  password: 'secret',
+  port: 1234,
+  permissions: {},
+  hostName: 'Host'
+});
+const crashClient = {
+  username: 'P1',
+  authenticated: true,
+  closed: false,
+  lastResyncAt: 0,
+  sessionKey: crypto.randomBytes(32)
+};
+let crashThrown = false;
+try {
+  for (const raw of ['null', '"abc"', '[]', '123', '{bad']) {
+    crashServer.handleMessage(crashClient, raw);
+  }
+} catch (e) {
+  crashThrown = true;
+}
+check('畸形消息不会抛异常', crashThrown, false);
+
+// 会话帧签名 / 篡改 / 未签名
+const macKey = crypto.randomBytes(32);
+const signedForCheck = JSON.parse(CollaborationServer.signMessage(macKey, {type: 'chat', text: 'hi'}));
+check('合法签名验证通过', CollaborationServer.verifyMessage(macKey, signedForCheck), true);
+const tampered = JSON.parse(CollaborationServer.signMessage(macKey, {type: 'chat', text: 'hi'}));
+tampered.text = 'evil';
+check('篡改消息被拒绝', CollaborationServer.verifyMessage(macKey, tampered), false);
+check('未签名消息被拒绝', CollaborationServer.verifyMessage(macKey, {type: 'chat', text: 'hi'}), false);
+
+const macServer = new CollaborationServer({
+  password: 'secret',
+  port: 1234,
+  permissions: {},
+  hostName: 'Host'
+});
+const macSent = [];
+macServer.sendToClient = (client, message) => macSent.push(message);
+macServer.handleMessage(crashClient, JSON.stringify({type: 'ping'}));
+check('认证后未签名消息被忽略', macSent.length, 0);
+
+// 超深嵌套工程快照不触发栈溢出
+const deep = {nested: null};
+let cursor = deep;
+for (let i = 0; i < 30000; i++) {
+  cursor.nested = {};
+  cursor = cursor.nested;
+}
+const deepPrev = project({sprites: [sprite('A', {deep})]});
+const deepNext = project({sprites: [sprite('A2', {deep})]});
+let deepThrown = false;
+try {
+  diffProjectStates(deepPrev, deepNext);
+} catch (e) {
+  deepThrown = true;
+}
+check('超深嵌套工程快照不会栈溢出', deepThrown, false);
 
 /* ===== summary ===== */
 

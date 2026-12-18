@@ -1,6 +1,7 @@
-const {clipboard, ipcMain} = require('electron');
+const {clipboard, ipcMain, nativeTheme} = require('electron');
 const AbstractWindow = require('./abstract');
 const {APP_NAME} = require('../brand');
+const settings = require('../settings');
 const MobilePreviewServer = require('../mobile-preview-server');
 
 // 手机预览窗口：展示局域网链接和二维码。项目数据由编辑器窗口按需导出，
@@ -70,7 +71,8 @@ class MobilePreviewWindow extends AbstractWindow {
 
     this.ipc.handle('mobile-preview-get-theme', () => this.requestEditorTheme());
 
-    this.loadURL('tw-mobile-preview://./mobile-preview.html');
+    // 把主题写进地址，页面首帧就按它配色，不用等编辑器窗口回应
+    this.loadURL(`tw-mobile-preview://./mobile-preview.html?theme=${this.getThemeHint()}`);
     this.show();
   }
 
@@ -129,7 +131,7 @@ class MobilePreviewWindow extends AbstractWindow {
   requestEditorTheme () {
     const editorWindow = this.editorWindow;
     if (!editorWindow || editorWindow.window.isDestroyed()) {
-      return 'light';
+      return this.getThemeHint();
     }
     return new Promise((resolve) => {
       const requestId = `mobile-preview-${Date.now()}`;
@@ -142,7 +144,7 @@ class MobilePreviewWindow extends AbstractWindow {
       };
       const timeout = setTimeout(() => {
         ipcMain.removeListener('theme-response', handler);
-        resolve('light');
+        resolve(this.getThemeHint());
       }, 3000);
       ipcMain.on('theme-response', handler);
       editorWindow.window.webContents.send('request-theme', {requestId});
@@ -173,8 +175,22 @@ class MobilePreviewWindow extends AbstractWindow {
     return true;
   }
 
+  /**
+   * 开窗瞬间还来不及问编辑器的主题，先按全局设置 / 系统外观取一个：
+   * 窗口底色和页面首帧都按它来，深色模式下不会先闪一下浅色。
+   * 之后页面会以编辑器实际返回的主题为准。
+   * @returns {'light'|'dark'}
+   */
+  getThemeHint () {
+    if (settings.uiTheme === 'light' || settings.uiTheme === 'dark') {
+      return settings.uiTheme;
+    }
+    return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+  }
+
+  // 与页面的背景色保持一致，避免窗口边缘露出另一种颜色
   getBackgroundColor () {
-    return '#f5f5f7';
+    return this.getThemeHint() === 'dark' ? '#1c1c1e' : '#f5f5f7';
   }
 
   static show (editorWindow) {

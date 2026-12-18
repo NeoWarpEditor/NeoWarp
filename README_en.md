@@ -40,11 +40,11 @@ Great for:
 
 An AI programming assistant deeply integrated with the editor through a dedicated window:
 
-- **48 built-in tools**: read the project structure, add / remove / modify block scripts, manage costumes / sounds / variables / lists, install and hot-load custom extensions, click the green flag, read the runtime state, take stage screenshots, search the web, and more
+- **51 built-in tools**: read the project structure, add / remove / modify block scripts, manage costumes / sounds / variables / lists, install and hot-load custom extensions, click the green flag, read the runtime state, take stage screenshots (including full screenshots with variable / list displays and the ask prompt box), reposition variable / list displays, set variable display modes (normal / large / slider), search the web, and more
 - **Custom block DSL**: the AI describes block scripts as `opcode argument` text, which is validated against the editor's opcode schema before being applied — supporting incremental add, insert, replace a whole script, wrap existing blocks in a loop, input and dropdown modification, and deletion, so changes land on exactly the right blocks. A batch of operations is applied only after all of it passes validation, every change comes with a before / after view of the affected scripts, and new scripts are placed in free space on the workspace
 - **Project snapshot**: before every turn the AI receives the current state of the whole project in the same DSL it uses to write blocks, with an id on every block that it can refer to; the snapshot has a size limit, and very large projects are summarized
 - **One-click undo of AI changes**: every AI edit is journaled per unit (script, variable, sprite property, ...), so undo reverts only what the AI changed and keeps whatever you edited yourself afterwards
-- **Multimodal support**: send stage screenshots so the model can "see" how the project runs; attach images and `.md` / `.txt` / `.pdf` / `.csv` files
+- **Multimodal support**: send stage screenshots (plain, or full screenshots with variable / list displays, sliders and the ask prompt box) so the model can "see" how the project runs; attach images and `.md` / `.txt` / `.pdf` / `.csv` files
 - **Built-in web search**: aggregated from DuckDuckGo / Bing / Wikipedia
 - **Add assets from URL**: add costumes and sprites directly from an image URL
 - **Todo integration**: complex tasks are automatically broken into step cards whose progress updates in real time
@@ -55,7 +55,7 @@ An AI programming assistant deeply integrated with the editor through a dedicate
 A "pure AI" workspace with no traditional editor UI:
 
 - Give AI instructions directly on a `.sb3`, `.np1` or JavaScript extension project; a hidden editor in the background provides the VM and tool support
-- A standalone stage popup with green flag / pause / stop controls, variable monitors, and the project's "ask and wait" prompt box
+- A standalone stage popup with green flag / pause / stop controls, variable monitors (normal / large / slider), and the project's "ask and wait" prompt box
 - Click Save to write the changes back to the original file, in the file's own format; before overwriting for the first time a `.bak` backup is kept next to it. Closing the window with unsaved changes asks for confirmation, and a project file that failed to load is never saved over
 - JavaScript projects support partial edits: only the specified passage of code is replaced, and the syntax is checked before writing
 
@@ -236,7 +236,7 @@ AI assistant toolchain scripts:
 ├── patches/               # patch-package patches (scratch-gui / scratch-vm / scratch-blocks / scratch-paint)
 ├── Expands/               # NeoWarp local extension library (served via nw-expands://)
 ├── scripts/               # Build, asset download and AI DSL toolchain scripts
-├── docs/                  # Website, privacy policy, changelog, mobile handoff protocol and other docs
+├── docs/                  # Website, privacy policy, mobile handoff protocol and other docs
 └── release-automation/    # Multi-platform packaging and release automation
 ```
 
