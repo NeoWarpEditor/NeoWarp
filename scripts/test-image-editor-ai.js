@@ -277,7 +277,7 @@ check('生图尺寸：未指定时为正方形', size('gpt-image-1', undefined),
 check('生图尺寸：具体写出的尺寸原样使用', size('any-model', '768X768'), { ok: true, value: '768x768' });
 check('生图尺寸：写错的尺寸会被标出', size('any-model', '12345x1').ok, false);
 check('生图尺寸：写错的方向名会被标出', size('any-model', 'diagonal').ok, false);
-check('生图尺寸：OpenAI 自带默认的生图模型', M('AI_DEFAULT_IMAGE_MODELS').openai, 'gpt-image-1');
+check('生图尺寸：OpenAI 自带默认的生图模型', M('AI_DEFAULT_IMAGE_MODELS').openai, 'gpt-image-2.6-sunburst');
 
 // ── 渐变端点的颜色 ─────────────────────────────────────────────────────────
 check('渐变颜色：transparent 用 null 表示', [M('aiGradientColor')('transparent', '#000000'), M('aiGradientColor')('TRANSPARENT', '#000000'), M('aiGradientColor')('none', '#000000')], [null, null, null]);

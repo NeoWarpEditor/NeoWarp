@@ -280,6 +280,13 @@
       return Promise.resolve(storage.getAiModelConfigs());
     },
 
+    saveAiModelConfigs: function (payload) {
+      if (rpc.isAvailable()) {
+        return rpc.call('desktop', 'saveAiModelConfigs', [payload]).catch(function () { return storage.saveAiModelConfigs(payload); });
+      }
+      return Promise.resolve(storage.saveAiModelConfigs(payload));
+    },
+
     onAiModelConfigsChanged: function (callback) {
       if (typeof callback !== 'function') return;
       rpc.on('desktop', 'aiModelConfigs', callback);

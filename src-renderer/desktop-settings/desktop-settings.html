@@ -981,6 +981,17 @@
         background: var(--active-bg);
       }
       .ai-row-btn.danger { color: var(--danger); }
+      .ai-image-disabled-tag {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.2px;
+        color: var(--text-secondary);
+        background: color-mix(in srgb, var(--text) 6%, transparent);
+        border: 0.5px solid var(--card-border-strong);
+        padding: 3px 10px;
+        border-radius: 999px;
+        white-space: nowrap;
+      }
       .ai-empty-row {
         margin: 6px;
         padding: 24px 18px;
@@ -1120,10 +1131,48 @@
         .ai-dialog { transform: none; transition: none; }
       }
       .ai-dialog-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
         padding: 18px 20px 4px;
         font-size: 16px;
         font-weight: 700;
         letter-spacing: -0.2px;
+      }
+      /* 「添加模型」标题行右侧的 LLM / 扩散模型切换 */
+      .ai-dialog-mode-switch {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border-radius: 10px;
+        border: 0.5px solid var(--card-border-strong);
+        background: color-mix(in srgb, var(--text) 6%, transparent);
+        flex-shrink: 0;
+      }
+      .ai-dialog-mode-btn {
+        border: none;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--text-secondary);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0;
+        padding: 5px 12px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.14s var(--ease), color 0.14s var(--ease);
+      }
+      .ai-dialog-mode-btn:hover {
+        color: var(--text);
+        background: var(--hover-bg);
+      }
+      .ai-dialog-mode-btn.active {
+        background: var(--accent);
+        color: #fff;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
       }
       .ai-dialog-body {
         overflow-y: auto;
@@ -3232,10 +3281,15 @@
           edit: '编辑',
           delete: '删除',
           active: '使用中',
+          imageDisabled: '已关闭',
           noKey: '未填 API Key',
           addTitle: '添加模型',
           editTitle: '编辑模型',
           editChannelTitle: '编辑渠道',
+          editImageTitle: '编辑扩散模型',
+          modeLlm: 'LLM',
+          modeDiffusion: '扩散模型',
+          imageModelsTitle: '生图模型（扩散模型）',
           deleteChannelConfirm: '删除渠道「{name}」及其下所有模型？',
           channelDeleted: '已删除渠道 {name}',
           groupProvider: '服务商',
@@ -3255,6 +3309,9 @@
           endpointAutoHint: '填 base URL 或完整端点均可，会自动补全 /chat/completions',
           fieldModelId: '模型 ID',
           fieldModelIdHint: '输入模型 ID 后点击“保存模型ID”，再在下方列表里编辑每个模型的能力；同一接口地址的模型会归为一组展示',
+          imageEndpointAutoHint: '填 base URL 或完整端点均可，会自动补全 /images/generations',
+          imageModelIdHint: '输入生图模型 ID 后点击“保存模型ID”，可保存多个；同样走 OpenAI 兼容的 images/generations 接口',
+          imageModelIdPlaceholder: '输入生图模型 ID，如 gpt-image-1',
           saveModelId: '保存模型ID',
           modelIdSaved: '已保存 {count} 个模型 ID',
           modelIdListEmpty: '还没有保存的模型 ID',
@@ -3319,10 +3376,15 @@
           edit: 'Edit',
           delete: 'Delete',
           active: 'In use',
+          imageDisabled: 'Disabled',
           noKey: 'No API key',
           addTitle: 'Add Model',
           editTitle: 'Edit Model',
           editChannelTitle: 'Edit Channel',
+          editImageTitle: 'Edit diffusion model',
+          modeLlm: 'LLM',
+          modeDiffusion: 'Diffusion',
+          imageModelsTitle: 'Image generation (diffusion models)',
           deleteChannelConfirm: 'Delete channel "{name}" and all its models?',
           channelDeleted: 'Deleted channel {name}',
           groupProvider: 'Provider',
@@ -3342,6 +3404,9 @@
           endpointAutoHint: 'Accepts a base URL or a full endpoint URL — /chat/completions is appended automatically',
           fieldModelId: 'Model IDs',
           fieldModelIdHint: 'Enter a model ID, click "Save model ID", then edit each model’s capabilities in the list below; models on the same endpoint are grouped together',
+          imageEndpointAutoHint: 'Accepts a base URL or a full endpoint — /images/generations is appended automatically',
+          imageModelIdHint: 'Enter an image model ID and click "Save model ID" (multiple allowed); uses the OpenAI-compatible images/generations API',
+          imageModelIdPlaceholder: 'Enter an image model ID, e.g. gpt-image-1',
           saveModelId: 'Save model ID',
           modelIdSaved: 'Saved {count} model IDs',
           modelIdListEmpty: 'No model IDs saved yet',
@@ -3652,6 +3717,75 @@
         }
       };
 
+      // 生图扩散模型服务商与预设模型 ID（2026-12 核实的最新在售型号）。
+      // 全部走 OpenAI 兼容的 images/generations 接口（与图片编辑器 generate_image 实现一致）；
+      // 自定义模式可填任意兼容端点。
+      // 与图片编辑器 index.html 的 AI_IMAGE_PROVIDERS 保持同一份端点表。
+      const AI_IMAGE_PROVIDERS = {
+        openai: {
+          name: 'OpenAI', logoKey: 'openai', color: '#10a37f',
+          endpoint: 'https://api.openai.com/v1/images/generations',
+          models: [
+            { id: 'gpt-image-2.6-sunburst', name: 'GPT Image 2.6 Sunburst' },
+            { id: 'gpt-image-2.6-flare', name: 'GPT Image 2.6 Flare' },
+            { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst' },
+            { id: 'gpt-image-2.5-flare', name: 'GPT Image 2.5 Flare' }
+          ],
+          defaultModel: 'gpt-image-2.6-sunburst'
+        },
+        gemini: {
+          name: 'Google Gemini', logoKey: 'gemini', color: '#4285f4',
+          endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/images/generations',
+          models: [
+            { id: 'gemini-nano-banana-3', name: 'Nano Banana 3' },
+            { id: 'gemini-nano-banana-2.1', name: 'Nano Banana 2.1' },
+            { id: 'gemini-3-pro-image', name: 'Nano Banana Pro' },
+            { id: 'gemini-3.1-flash-image', name: 'Nano Banana 2' },
+            { id: 'gemini-3.1-flash-lite-image', name: 'Nano Banana 2 Lite' }
+          ],
+          defaultModel: 'gemini-nano-banana-3'
+        },
+        qwen: {
+          name: 'Qwen', nameZh: '通义千问', logoKey: 'qwen', color: '#6366f1',
+          endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/images/generations',
+          models: [
+            { id: 'qwen-image-3.0-pro', name: 'Qwen Image 3.0 Pro' },
+            { id: 'qwen-image-3.0', name: 'Qwen Image 3.0' },
+            { id: 'qwen-image-2.1-pro', name: 'Qwen Image 2.1 Pro' },
+            { id: 'qwen-image-2.1-turbo', name: 'Qwen Image 2.1 Turbo' }
+          ],
+          defaultModel: 'qwen-image-3.0-pro'
+        },
+        glm: {
+          name: 'Zhipu GLM', logoKey: 'glm', color: '#3859ff',
+          endpoint: 'https://open.bigmodel.cn/api/paas/v4/images/generations',
+          models: [
+            { id: 'glm-image', name: 'GLM-Image' }
+          ],
+          defaultModel: 'glm-image'
+        },
+        custom: {
+          name: 'Custom', nameZh: '自定义', logoKey: 'custom', color: '#888',
+          isCustom: true, models: [], defaultModel: ''
+        }
+      };
+
+      const aiImageProviderName = (key) => {
+        const p = AI_IMAGE_PROVIDERS[key] || {};
+        return (aiLang === 'zh' ? (p.nameZh || p.name) : (p.nameEn || p.name)) || key;
+      };
+
+      // 与主进程 ai-model-configs.js 的 normalizeImageEndpoint 保持同一实现：
+      // base URL 或完整端点都统一补全为 …/images/generations
+      const normalizeImageEndpoint = (url) => {
+        let u = String(url || '').trim();
+        if (!u) return u;
+        if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+        u = u.replace(/\/+$/, '');
+        if (/\/images\/generations$/i.test(u)) return u;
+        return u + '/images/generations';
+      };
+
       // API 格式：标签内直接标注请求路径；接口地址输入框下方会按所选格式
       // 动态显示完整示例 URL（endpointHint*，由 syncEndpointHint 更新）。
       // “自定义”下可选三种格式：带 apiFormat 的服务商预设（Anthropic / Ollama）
@@ -3729,6 +3863,8 @@
 
       let aiConfigs = [];
       let aiActiveId = null;
+      // 扩散模型（生图模型）配置，与对话模型配置分开存放
+      let aiImageConfigs = [];
 
       const aiEscape = (text) => String(text)
         .replace(/&/g, '&amp;')
@@ -3758,7 +3894,8 @@
 
       const aiSaveConfigs = () => DesktopSettingsPreload.saveAiModelConfigs({
         configs: aiConfigs,
-        activeId: aiActiveId
+        activeId: aiActiveId,
+        imageConfigs: aiImageConfigs
       });
 
       const aiSetActive = (id) => {
@@ -3851,12 +3988,60 @@
         return row;
       }
 
+      /** 扩散模型配置实际使用的模型 ID（自定义渠道取 customModelId）。 */
+      function aiImageModelId (cfg) {
+        const p = AI_IMAGE_PROVIDERS[cfg.provider] || {};
+        return p.isCustom ? (cfg.customModelId || cfg.model || '') : (cfg.model || '');
+      }
+
+      /** 扩散模型行标题：优先预设显示名，其次模型 ID / 备注名。 */
+      function aiImageModelLabel (cfg) {
+        const p = AI_IMAGE_PROVIDERS[cfg.provider] || {};
+        const modelId = aiImageModelId(cfg);
+        const preset = (p.models || []).find((m) => m.id === modelId);
+        return (preset && preset.name) || modelId || cfg.name || aiS.unnamed;
+      }
+
+      function aiImageModelRow (cfg) {
+        const p = AI_IMAGE_PROVIDERS[cfg.provider] || {};
+        const label = aiImageModelLabel(cfg);
+        const disabled = cfg.enabled === false;
+        const providerLabel = aiImageProviderName(cfg.provider);
+        const address = (p.isCustom || cfg.customEndpoint)
+          ? normalizeImageEndpoint(cfg.customEndpoint || '')
+          : (p.endpoint || '');
+        const endpointHost = String(address || '').replace(/^https?:\/\//i, '').split('/')[0];
+        const channelName = cfg.name || endpointHost || providerLabel;
+        const desc = (channelName && channelName !== providerLabel
+          ? providerLabel + ' · ' + channelName
+          : providerLabel) + (!cfg.apiKey ? ' · ' + aiS.noKey : '');
+
+        const row = document.createElement('div');
+        row.className = 'setting-row ai-model-row ai-image-model-row';
+        row.title = address;
+        row.innerHTML =
+          '<div class="ai-provider-logo model-brand-logo" style="background:' + (p.color || '#888') + ';">' +
+            (AI_LOGO_SVG[p.logoKey || cfg.provider] || aiEscape(p.logoText || '?')) + '</div>' +
+          '<div class="setting-info">' +
+            '<div class="setting-label">' + aiEscape(label) + '</div>' +
+            '<div class="setting-desc">' + aiEscape(desc) + '</div>' +
+          '</div>' +
+          '<div class="setting-control">' +
+            (disabled ? '<span class="ai-image-disabled-tag">' + aiEscape(aiS.imageDisabled) + '</span>' : '') +
+            '<button type="button" class="ai-row-btn ai-image-edit-btn">' + aiEscape(aiS.edit) + '</button>' +
+            '<button type="button" class="ai-row-btn danger ai-image-delete-btn">' + aiEscape(aiS.delete) + '</button>' +
+          '</div>';
+        row.querySelector('.ai-image-edit-btn').addEventListener('click', () => openAiImageModelDialog(cfg.id));
+        row.querySelector('.ai-image-delete-btn').addEventListener('click', () => aiDeleteImageConfig(cfg.id));
+        return row;
+      }
+
       function renderAiModelList () {
         const list = document.getElementById('aiModelList');
         if (!list) return;
         list.innerHTML = '';
 
-        if (!aiConfigs.length) {
+        if (!aiConfigs.length && !aiImageConfigs.length) {
           const empty = document.createElement('div');
           empty.className = 'ai-empty-row';
           empty.textContent = aiS.noModels;
@@ -3944,6 +4129,12 @@
           list.appendChild(wrap);
         });
 
+        // 扩散模型（生图模型）单独成组，不参与对话模型的激活/分组逻辑
+        if (aiImageConfigs.length) {
+          list.appendChild(aiGroupHead(aiS.imageModelsTitle, ''));
+          aiImageConfigs.forEach((cfg) => list.appendChild(aiImageModelRow(cfg)));
+        }
+
         const addBtn = document.createElement('button');
         addBtn.type = 'button';
         addBtn.className = 'row-button';
@@ -3965,6 +4156,17 @@
         if (aiActiveId === id) {
           aiActiveId = aiConfigs.length ? aiConfigs[Math.min(idx, aiConfigs.length - 1)].id : null;
         }
+        renderAiModelList();
+        aiSaveConfigs();
+        showToastTransient(aiS.modelDeleted.replace('{name}', name));
+      }
+
+      function aiDeleteImageConfig (id) {
+        const idx = aiImageConfigs.findIndex((c) => c.id === id);
+        if (idx === -1) return;
+        if (!confirm(aiS.deleteConfirm)) return;
+        const name = aiImageModelLabel(aiImageConfigs[idx]);
+        aiImageConfigs.splice(idx, 1);
         renderAiModelList();
         aiSaveConfigs();
         showToastTransient(aiS.modelDeleted.replace('{name}', name));
@@ -4203,7 +4405,15 @@
           '</div>';
 
         panel.innerHTML =
-          '<div class="ai-dialog-head">' + aiEscape(isEdit ? (editGroupIds ? aiS.editChannelTitle : aiS.editTitle) : aiS.addTitle) + '</div>' +
+          '<div class="ai-dialog-head">' +
+          '<span class="ai-dialog-title">' + aiEscape(isEdit ? (editGroupIds ? aiS.editChannelTitle : aiS.editTitle) : aiS.addTitle) + '</span>' +
+          // 仅新增时显示 LLM / 扩散模型切换；编辑沿用原类型，不提供切换
+          (isEdit ? '' :
+            '<div class="ai-dialog-mode-switch" role="tablist">' +
+            '<button type="button" class="ai-dialog-mode-btn active" data-mode="llm">' + aiEscape(aiS.modeLlm) + '</button>' +
+            '<button type="button" class="ai-dialog-mode-btn" data-mode="image">' + aiEscape(aiS.modeDiffusion) + '</button>' +
+            '</div>') +
+          '</div>' +
           '<div class="ai-dialog-body">' +
           // 服务商仅在添加时可选；编辑模型/渠道沿用原配置的服务商，不显示该分组
           (isEdit ? '' :
@@ -4588,10 +4798,14 @@
           }));
         }
 
-        function close () {
+        function close (immediate) {
           fmtSelect.destroy();
-          overlay.classList.remove('open');
           document.removeEventListener('keydown', onKey);
+          if (immediate) {
+            if (overlay.parentNode) overlay.remove();
+            return;
+          }
+          overlay.classList.remove('open');
           setTimeout(() => {
             if (overlay.parentNode) overlay.remove();
           }, 200);
@@ -4604,7 +4818,18 @@
         }
         document.addEventListener('keydown', onKey);
         // 仅通过“取消”按钮或 Esc 关闭对话框；点击遮罩不关闭，避免误触丢失已填内容
-        $('#aiCancelBtn').addEventListener('click', close);
+        $('#aiCancelBtn').addEventListener('click', () => close());
+        // 标题行右侧切换到「扩散模型」：立即替换为生图模型表单
+        if (!isEdit) {
+          panel.querySelectorAll('.ai-dialog-mode-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              if (btn.dataset.mode === 'image') {
+                close(true);
+                openAiImageModelDialog(null);
+              }
+            });
+          });
+        }
 
         // 测试连接：经 tw-ai-proxy 转发（主进程无 CORS 限制），不可用时直连。
         // Authorization 等请求头必须编码进 &h= 传给转发层（与 ai-assistant.html
@@ -4895,14 +5120,358 @@
         }, 60);
       }
 
-      DesktopSettingsPreload.getAiModelConfigs().then(({configs, activeId}) => {
+      // 新增/编辑扩散模型（生图模型）对话框；id 为 null 表示新增。
+      // 入口：添加模型弹窗标题行右侧的「扩散模型」按钮，或生图模型行上的「编辑」。
+      function openAiImageModelDialog (id) {
+        const isEdit = typeof id === 'string';
+        const cfg = isEdit ? aiImageConfigs.find((c) => c.id === id) : null;
+        const draft = {
+          name: (cfg && cfg.name) || '',
+          provider: (cfg && cfg.provider) || 'openai',
+          apiKey: (cfg && cfg.apiKey) || '',
+          customEndpoint: (cfg && cfg.customEndpoint) || '',
+          model: (cfg && (cfg.provider === 'custom' ? (cfg.customModelId || cfg.model) : cfg.model)) || ''
+        };
+        const isCustomProvider = () => !!(AI_IMAGE_PROVIDERS[draft.provider] || {}).isCustom;
+
+        let dialogImageModels = ((AI_IMAGE_PROVIDERS[draft.provider] || {}).models || []).slice();
+        if (!isCustomProvider() && draft.model && !dialogImageModels.some((m) => m.id === draft.model)) {
+          dialogImageModels.push({ id: draft.model, name: draft.model });
+        }
+        let selectedImageModels = new Set(isCustomProvider()
+          ? []
+          : [(draft.model && dialogImageModels.some((m) => m.id === draft.model))
+              ? draft.model
+              : (dialogImageModels[0] ? dialogImageModels[0].id : '')].filter(Boolean));
+        // 自定义服务商：手动保存的模型 ID 列表（可多个，共用同一端点与密钥）
+        let customImageModelIds = isCustomProvider() && draft.model ? [draft.model] : [];
+
+        const overlay = document.createElement('div');
+        overlay.className = 'ai-dialog-overlay open';
+        const panel = document.createElement('div');
+        panel.className = 'ai-dialog';
+
+        const fieldRow = (rowId, label, inner, hint) =>
+          '<div class="ai-field-row" id="' + rowId + '">' +
+          '<label class="ai-field-label">' + aiEscape(label) + '</label>' +
+          inner +
+          (hint ? '<div class="ai-field-hint">' + aiEscape(hint) + '</div>' : '') +
+          '<div class="ai-field-error"></div>' +
+          '</div>';
+
+        const providerGridHtml = () => Object.keys(AI_IMAGE_PROVIDERS).map((k) => {
+          const p = AI_IMAGE_PROVIDERS[k];
+          return '<button type="button" class="provider-option' +
+            (draft.provider === k ? ' selected' : '') + '" data-provider="' + k + '">' +
+            '<span class="provider-option-logo" style="background:' + (p.color || '#888') + ';">' +
+            (AI_LOGO_SVG[p.logoKey || k] || aiEscape(p.logoText || '?')) + '</span>' +
+            '<span class="provider-option-name">' + aiEscape(aiImageProviderName(k)) + '</span>' +
+            '</button>';
+        }).join('');
+
+        const modelListHtml = () => dialogImageModels.map((m) =>
+          '<button type="button" class="model-option' +
+            (selectedImageModels.has(m.id) ? ' selected' : '') + '" data-model="' + aiEscape(m.id) + '" aria-pressed="' + selectedImageModels.has(m.id) + '">' +
+            '<span class="model-option-body">' +
+            '<span class="model-option-name">' + aiEscape(m.name || m.id) + '</span>' +
+            (m.name && m.name !== m.id ? '<span class="model-option-meta">' + aiEscape(m.id) + '</span>' : '') +
+            '</span>' +
+            '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>' +
+            '</button>').join('');
+
+        panel.innerHTML =
+          '<div class="ai-dialog-head">' +
+          '<span class="ai-dialog-title">' + aiEscape(isEdit ? aiS.editImageTitle : aiS.addTitle) + '</span>' +
+          (isEdit ? '' :
+            '<div class="ai-dialog-mode-switch" role="tablist">' +
+            '<button type="button" class="ai-dialog-mode-btn" data-mode="llm">' + aiEscape(aiS.modeLlm) + '</button>' +
+            '<button type="button" class="ai-dialog-mode-btn active" data-mode="image">' + aiEscape(aiS.modeDiffusion) + '</button>' +
+            '</div>') +
+          '</div>' +
+          '<div class="ai-dialog-body">' +
+          '<div class="form-group"><div class="form-group-label">' + aiEscape(aiS.groupProvider) + '</div>' +
+          '<div class="provider-grid" id="aiImageProviderGrid">' + providerGridHtml() + '</div></div>' +
+          '<div class="form-group" id="aiImagePresetGroup"><div class="form-group-label">' + aiEscape(aiS.groupModel) + '</div>' +
+          '<div class="model-option-list" id="aiImageModelListDialog">' + modelListHtml() + '</div>' +
+          '<div class="ai-field-error" id="aiImageModelSelectionError"></div></div>' +
+          '<div class="form-group" id="aiImageEndpointGroup"><div class="form-group-label">' + aiEscape(aiS.groupEndpoint) + '</div>' +
+          fieldRow('aiImageEndpointRow', aiS.fieldEndpoint,
+            '<input type="text" id="aiImageEndpoint" class="settings-input settings-input-mono" placeholder="https://api.example.com/v1" value="' + aiEscape(draft.customEndpoint) + '">' +
+            '<div class="ai-field-hint">' + aiEscape(aiS.imageEndpointAutoHint) + '</div>') +
+          fieldRow('aiImageModelIdRow', aiS.fieldModelId,
+            '<div class="ai-custom-model-tools">' +
+            '<input type="text" id="aiImageModelId" class="settings-input settings-input-mono" placeholder="' + aiEscape(aiS.imageModelIdPlaceholder) + '" spellcheck="false" autocomplete="off">' +
+            '<button type="button" class="ai-fetch-models-btn" id="aiImageAddModelIdBtn">' + aiEscape(aiS.saveModelId) + '</button></div>' +
+            '<div class="ai-model-id-list" id="aiImageCustomModelList"></div>',
+            aiS.imageModelIdHint) +
+          '</div>' +
+          '<div class="form-group" id="aiImageCredentialsGroup"><div class="form-group-label">' + aiEscape(aiS.groupCredentials) + '</div>' +
+          fieldRow('aiImageApiKeyRow', aiS.fieldApiKey,
+            '<div class="settings-input-group">' +
+            '<input type="password" id="aiImageApiKey" class="settings-input settings-input-mono" placeholder="sk-..." value="' + aiEscape(draft.apiKey) + '" autocomplete="off" spellcheck="false">' +
+            '<button type="button" class="settings-input-affix" id="aiImageKeyToggle">' +
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>' +
+            '</button></div>', aiS.fieldApiKeyHint) +
+          fieldRow('aiImageNameRow', aiS.fieldName,
+            '<input type="text" id="aiImageName" class="settings-input" placeholder="' + aiEscape(aiImageProviderName(draft.provider)) + '" value="' + aiEscape(draft.name) + '">',
+            aiS.fieldNameHint) +
+          '</div>' +
+          '</div>' +
+          '<div class="ai-dialog-foot">' +
+          '<div class="test-result" id="aiImageTestResult"></div>' +
+          '<button type="button" class="btn btn-secondary" id="aiImageCancelBtn">' + aiEscape(aiS.cancel) + '</button>' +
+          '<button type="button" class="btn" id="aiImageSaveBtn">' + aiEscape(aiS.save) + '</button>' +
+          '</div>';
+
+        overlay.appendChild(panel);
+        document.body.appendChild(overlay);
+
+        const $ = (sel) => panel.querySelector(sel);
+        const endpointIn = $('#aiImageEndpoint');
+        const modelIdIn = $('#aiImageModelId');
+        const keyIn = $('#aiImageApiKey');
+        const nameIn = $('#aiImageName');
+
+        function renderCustomImageModelList () {
+          const host = $('#aiImageCustomModelList');
+          if (!host) return;
+          host.innerHTML = customImageModelIds.map((mid, i) =>
+            '<div class="ai-model-id-item" data-index="' + i + '">' +
+            '<div class="ai-model-id-row">' +
+            '<div class="ai-model-id-main"><span class="ai-model-id-name">' + aiEscape(mid) + '</span></div>' +
+            '<button type="button" class="ai-model-id-edit" data-remove-image-id>' + aiEscape(aiS.removeModelId) + '</button>' +
+            '</div></div>'
+          ).join('') || ('<div class="ai-model-id-empty">' + aiEscape(aiS.modelIdListEmpty) + '</div>');
+        }
+
+        function syncImageGroups () {
+          const custom = isCustomProvider();
+          $('#aiImagePresetGroup').style.display = custom ? 'none' : '';
+          $('#aiImageEndpointGroup').style.display = custom ? '' : 'none';
+          if (custom) renderCustomImageModelList();
+          nameIn.placeholder = aiImageProviderName(draft.provider);
+        }
+        syncImageGroups();
+
+        function clearErrors () {
+          panel.querySelectorAll('.ai-field-row.has-error').forEach((el) => {
+            el.classList.remove('has-error');
+            const err = el.querySelector('.ai-field-error');
+            if (err) err.textContent = '';
+          });
+          const selErr = $('#aiImageModelSelectionError');
+          if (selErr) selErr.textContent = '';
+        }
+        function setError (rowSel, message) {
+          const row = $(rowSel);
+          if (!row) return;
+          row.classList.add('has-error');
+          const err = row.querySelector('.ai-field-error');
+          if (err) err.textContent = message;
+        }
+
+        $('#aiImageProviderGrid').addEventListener('click', (e) => {
+          const btn = e.target.closest('.provider-option');
+          if (!btn) return;
+          draft.provider = btn.dataset.provider;
+          const p = AI_IMAGE_PROVIDERS[draft.provider] || {};
+          dialogImageModels = (p.models || []).slice();
+          selectedImageModels = new Set(dialogImageModels[0] ? [dialogImageModels[0].id] : []);
+          panel.querySelectorAll('.provider-option').forEach((b) => {
+            b.classList.toggle('selected', b.dataset.provider === draft.provider);
+          });
+          $('#aiImageModelListDialog').innerHTML = modelListHtml();
+          syncImageGroups();
+          clearErrors();
+        });
+
+        $('#aiImageModelListDialog').addEventListener('click', (e) => {
+          const btn = e.target.closest('.model-option');
+          if (!btn) return;
+          const modelId = btn.dataset.model;
+          if (selectedImageModels.has(modelId)) selectedImageModels.delete(modelId);
+          else selectedImageModels.add(modelId);
+          btn.classList.toggle('selected', selectedImageModels.has(modelId));
+          btn.setAttribute('aria-pressed', String(selectedImageModels.has(modelId)));
+          $('#aiImageModelSelectionError').textContent = '';
+        });
+
+        const addCustomImageModelIds = () => {
+          const ids = Array.from(new Set(modelIdIn.value
+            .split(/[\s,，;；]+/)
+            .map((v) => v.trim())
+            .filter(Boolean)));
+          if (!ids.length) {
+            setError('#aiImageModelIdRow', aiS.errModelIdRequired);
+            return;
+          }
+          let added = 0;
+          ids.forEach((modelId) => {
+            if (customImageModelIds.includes(modelId)) return;
+            customImageModelIds.push(modelId);
+            added++;
+          });
+          modelIdIn.value = '';
+          clearErrors();
+          renderCustomImageModelList();
+          if (added) showToastTransient(aiS.modelIdSaved.replace('{count}', added));
+        };
+        $('#aiImageAddModelIdBtn').addEventListener('click', addCustomImageModelIds);
+        modelIdIn.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            addCustomImageModelIds();
+          }
+        });
+        $('#aiImageCustomModelList').addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-remove-image-id]');
+          if (!btn) return;
+          const item = e.target.closest('.ai-model-id-item');
+          const index = parseInt(item.dataset.index, 10);
+          if (isNaN(index) || index < 0 || index >= customImageModelIds.length) return;
+          customImageModelIds.splice(index, 1);
+          renderCustomImageModelList();
+        });
+
+        $('#aiImageKeyToggle').addEventListener('click', function () {
+          const showing = keyIn.type === 'text';
+          keyIn.type = showing ? 'password' : 'text';
+          this.title = showing ? aiS.showKey : aiS.hideKey;
+        });
+
+        function collect () {
+          clearErrors();
+          const custom = isCustomProvider();
+          let ok = true;
+          const key = keyIn.value.trim();
+          const endpoint = endpointIn.value.trim();
+          if (custom) {
+            // 输入框里还没点“保存模型ID”的内容也算数，避免保存时丢掉刚填的 ID
+            const pending = modelIdIn.value.split(/[\s,，;；]+/).map((v) => v.trim()).filter(Boolean);
+            pending.forEach((modelId) => {
+              if (!customImageModelIds.includes(modelId)) customImageModelIds.push(modelId);
+            });
+            if (pending.length) {
+              modelIdIn.value = '';
+              renderCustomImageModelList();
+            }
+            if (!endpoint) {
+              setError('#aiImageEndpointRow', aiS.errEndpointRequired);
+              ok = false;
+            } else if (/\s/.test(endpoint)) {
+              setError('#aiImageEndpointRow', aiS.errEndpointInvalid);
+              ok = false;
+            }
+            if (!customImageModelIds.length) {
+              setError('#aiImageModelIdRow', aiS.errModelIdRequired);
+              ok = false;
+            }
+          } else if (!selectedImageModels.size) {
+            $('#aiImageModelSelectionError').textContent = aiS.errModelRequired;
+            ok = false;
+          }
+          if (!key) {
+            setError('#aiImageApiKeyRow', aiS.errKeyRequired);
+            ok = false;
+          }
+          if (!ok) {
+            const firstErr = panel.querySelector('.ai-field-row.has-error .settings-input');
+            if (firstErr) firstErr.focus();
+            return null;
+          }
+          const enabled = isEdit && cfg ? cfg.enabled !== false : true;
+          const base = {
+            name: nameIn.value.trim(),
+            provider: draft.provider,
+            apiKey: key,
+            apiFormat: 'openai',
+            customEndpoint: custom ? normalizeImageEndpoint(endpoint) : ''
+          };
+          if (custom) {
+            return customImageModelIds.map((modelId) => Object.assign({}, base, {
+              model: 'custom',
+              customModelId: modelId,
+              enabled: enabled
+            }));
+          }
+          return dialogImageModels.filter((m) => selectedImageModels.has(m.id)).map((m) => Object.assign({}, base, {
+            model: m.id,
+            customModelId: '',
+            enabled: enabled
+          }));
+        }
+
+        function close (immediate) {
+          document.removeEventListener('keydown', onKey);
+          if (immediate) {
+            if (overlay.parentNode) overlay.remove();
+            return;
+          }
+          overlay.classList.remove('open');
+          setTimeout(() => {
+            if (overlay.parentNode) overlay.remove();
+          }, 200);
+        }
+        function onKey (e) {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            close();
+          }
+        }
+        document.addEventListener('keydown', onKey);
+        $('#aiImageCancelBtn').addEventListener('click', () => close());
+        // 标题行右侧切换回「LLM」：立即替换为对话模型表单
+        if (!isEdit) {
+          panel.querySelectorAll('.ai-dialog-mode-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              if (btn.dataset.mode === 'llm') {
+                close(true);
+                openAiModelDialog(null);
+              }
+            });
+          });
+        }
+
+        $('#aiImageSaveBtn').addEventListener('click', () => {
+          const configs = collect();
+          if (!configs) return;
+          const stamp = Date.now();
+          if (isEdit && cfg) {
+            Object.assign(cfg, configs[0]);
+            configs.slice(1).forEach((data, index) => {
+              data.id = 'imgcfg_' + stamp + '_' + index;
+              aiImageConfigs.push(data);
+            });
+          } else {
+            configs.forEach((data, index) => {
+              data.id = 'imgcfg_' + stamp + '_' + index;
+              aiImageConfigs.push(data);
+            });
+          }
+          renderAiModelList();
+          aiSaveConfigs();
+          close();
+          showToastTransient(isEdit ? aiS.configSaved : aiS.modelAdded);
+        });
+
+        setTimeout(() => {
+          const body = panel.querySelector('.ai-dialog-body');
+          const target = keyIn.value ? nameIn : keyIn;
+          target.focus({preventScroll: true});
+          if (body) body.scrollTop = 0;
+        }, 60);
+      }
+
+      DesktopSettingsPreload.getAiModelConfigs().then(({configs, activeId, imageConfigs}) => {
         aiConfigs = configs || [];
         aiActiveId = activeId || null;
+        aiImageConfigs = imageConfigs || [];
         renderAiModelList();
       });
-      DesktopSettingsPreload.onAiModelConfigsChanged(({configs, activeId}) => {
+      DesktopSettingsPreload.onAiModelConfigsChanged(({configs, activeId, imageConfigs}) => {
         aiConfigs = configs || [];
         aiActiveId = activeId || null;
+        aiImageConfigs = imageConfigs || [];
         // 对话框打开期间不重绘底层列表，避免编辑中的表单被覆盖观感打断
         if (!document.querySelector('.ai-dialog')) renderAiModelList();
       });

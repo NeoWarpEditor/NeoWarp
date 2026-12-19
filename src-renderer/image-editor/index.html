@@ -686,8 +686,26 @@
       .ai-msg.error > span { flex: 1 1 160px; }
       .ai-retry-btn { flex-shrink: 0; height: 22px; padding: 0 10px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--border-strong); color: var(--text); font-size: 11.5px; }
       .ai-retry-btn:hover { border-color: var(--accent); color: var(--accent); }
-      .ai-image-model { display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 6px; margin-top: 2px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 11px; }
-      .ai-image-model .field { height: 24px; font-size: 12px; color: var(--text); }
+      /* 生图模型（扩散模型）开关列表 */
+      .ai-image-models-title { padding: 5px 8px 3px; color: var(--text-dim); font-size: 11px; }
+      .ai-image-model-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 5px; font-size: 12px; color: var(--text); }
+      .ai-image-model-item:hover { background: var(--panel-2); }
+      .ai-image-model-item.off .m-name { color: var(--text-dim); }
+      .ai-image-model-item .m-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ai-image-model-item .m-provider { flex-shrink: 0; color: var(--text-dim); font-size: 10.5px; max-width: 86px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ai-image-switch {
+        position: relative; flex-shrink: 0; width: 28px; height: 16px; padding: 0;
+        border-radius: 999px; border: 1px solid var(--border-strong); background: var(--panel-3);
+        cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .ai-image-switch::after {
+        content: ''; position: absolute; top: 1px; left: 1px; width: 12px; height: 12px;
+        border-radius: 50%; background: var(--text-dim);
+        transition: transform 0.15s ease, background 0.15s ease;
+      }
+      .ai-image-switch.on { background: var(--accent-soft); border-color: var(--accent); }
+      .ai-image-switch.on::after { transform: translateX(12px); background: var(--accent); }
+      .ai-image-empty { padding: 4px 8px 6px; color: var(--text-dim); font-size: 11px; line-height: 1.6; }
 
       #toast {
         position: fixed; z-index: 400; left: 50%; bottom: 42px;
@@ -7092,6 +7110,15 @@
         gemini: 'Gemini', huaweipangu: '华为盘古', qwen: '通义千问',
         anthropic: 'Anthropic', ollama: 'Ollama', custom: '自定义'
       };
+      // 生图扩散模型服务商（与 desktop-settings.html 的 AI_IMAGE_PROVIDERS 保持同一份端点表）；
+      // 全部走 OpenAI 兼容的 images/generations 接口
+      var AI_IMAGE_PROVIDERS = {
+        openai: { label: 'OpenAI', endpoint: 'https://api.openai.com/v1/images/generations' },
+        gemini: { label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/images/generations' },
+        qwen: { label: 'Qwen', labelZh: '通义千问', endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/images/generations' },
+        glm: { label: 'Zhipu GLM', labelZh: '智谱 GLM', endpoint: 'https://open.bigmodel.cn/api/paas/v4/images/generations' },
+        custom: { isCustom: true }
+      };
       var AI_TOOL_LABELS = {
         create_document: IS_ZH ? '新建文档' : 'New document',
         get_document_info: IS_ZH ? '读取文档信息' : 'Read document',
@@ -7126,8 +7153,9 @@
         redo: IS_ZH ? '重做' : 'Redo',
         flatten_image: IS_ZH ? '拼合图像' : 'Flatten image'
       };
-      // 各家内置服务商默认的生图模型；其余服务商需要用户在模型菜单里自行填写
-      var AI_DEFAULT_IMAGE_MODELS = { openai: 'gpt-image-1' };
+      // 各家内置服务商默认的生图模型（2026-12 最新在售型号）；
+      // 其余服务商需要用户使用设置里添加的扩散模型配置
+      var AI_DEFAULT_IMAGE_MODELS = { openai: 'gpt-image-2.6-sunburst' };
       var AI_STORE_PREFIX = 'neowarp.imageEditor.';
       function aiStoreGet (key) {
         try { return localStorage.getItem(AI_STORE_PREFIX + key); } catch (e) { return null; }
@@ -7139,7 +7167,7 @@
         } catch (e) {}
       }
       var ai = {
-        configs: [], activeId: null, cfg: null,
+        configs: [], activeId: null, imageConfigs: [], cfg: null,
         history: [], busy: false, abort: null,
         proxyBroken: false, tokenPromise: null, token: null,
         // 用户对「让 AI 看到画布」的手动开关：null = 按模型能力自动
@@ -7158,6 +7186,9 @@
         if (payload && Array.isArray(payload.configs)) {
           ai.configs = payload.configs;
           ai.activeId = payload.activeId || (payload.configs[0] && payload.configs[0].id) || null;
+        }
+        if (payload && Array.isArray(payload.imageConfigs)) {
+          ai.imageConfigs = payload.imageConfigs;
         }
         ai.cfg = aiActiveConfig();
         aiUpdateChip();
@@ -7228,6 +7259,65 @@
         }
         return AI_PROVIDER_LABELS[cfg.provider] || cfg.provider || '';
       }
+      /** 扩散模型一条配置实际使用的模型 ID（自定义渠道取 customModelId） */
+      function aiImageModelId (cfg) {
+        var p = AI_IMAGE_PROVIDERS[cfg.provider] || {};
+        return p.isCustom ? (cfg.customModelId || cfg.model || '') : (cfg.model || '');
+      }
+      function aiImageProviderLabel (cfg) {
+        var p = AI_IMAGE_PROVIDERS[cfg.provider] || {};
+        if (p.isCustom || cfg.customEndpoint) {
+          var host = String(cfg.customEndpoint || '').replace(/^https?:\/\//i, '').split('/')[0];
+          return host || (IS_ZH ? '自定义' : 'Custom');
+        }
+        return IS_ZH ? (p.labelZh || p.label || cfg.provider || '') : (p.label || cfg.provider || '');
+      }
+      /** 生图端点规范化：与主进程 ai-model-configs.js 的 normalizeImageEndpoint 一致 */
+      function aiNormalizeImageEndpoint (url) {
+        var u = String(url || '').trim();
+        if (!u) return u;
+        if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+        u = u.replace(/\/+$/, '');
+        if (/\/images\/generations$/i.test(u)) return u;
+        return u + '/images/generations';
+      }
+      /** 在模型菜单里开启或关闭一条扩散模型，并写回统一配置存储（其它窗口同步） */
+      function aiToggleImageModel (id) {
+        var target = null;
+        (ai.imageConfigs || []).forEach(function (cfg) { if (cfg.id === id) target = cfg; });
+        if (!target) return;
+        var next = target.enabled === false;
+        var updated = (ai.imageConfigs || []).map(function (cfg) {
+          if (cfg.id !== id) return cfg;
+          var copy = Object.assign({}, cfg);
+          copy.enabled = next;
+          return copy;
+        });
+        ai.imageConfigs = updated;
+        if (aiEls.menu && aiEls.menu.classList.contains('open')) aiRenderModelMenu();
+        var name = aiImageModelId(target) || target.name || 'Model';
+        var message = next
+          ? (IS_ZH ? '已开启生图模型：' : 'Image model on: ') + name
+          : (IS_ZH ? '已关闭生图模型：' : 'Image model off: ') + name;
+        if (typeof IPC.saveAiModelConfigs === 'function') {
+          Promise.resolve(IPC.saveAiModelConfigs({ imageConfigs: updated })).then(function (payload) {
+            if (payload && Array.isArray(payload.imageConfigs)) ai.imageConfigs = payload.imageConfigs;
+            if (aiEls.menu && aiEls.menu.classList.contains('open')) aiRenderModelMenu();
+            toast(message);
+          }, function () {
+            ai.imageConfigs = (ai.imageConfigs || []).map(function (cfg) {
+              if (cfg.id !== id) return cfg;
+              var copy = Object.assign({}, cfg);
+              copy.enabled = !next;
+              return copy;
+            });
+            if (aiEls.menu && aiEls.menu.classList.contains('open')) aiRenderModelMenu();
+            toast(IS_ZH ? '保存生图模型开关失败，请稍后重试' : 'Failed to save the image model switch');
+          });
+        } else {
+          toast(message);
+        }
+      }
       function aiRenderModelMenu () {
         var menu = aiEls.menu;
         if (!menu) return;
@@ -7264,24 +7354,49 @@
         var sep = document.createElement('div');
         sep.className = 'ai-model-sep';
         menu.appendChild(sep);
-        // 生图模型：AI 生图工具使用，按模型配置分别保存
-        var imageRow = document.createElement('label');
-        imageRow.className = 'ai-image-model';
-        var caption = document.createElement('span');
-        caption.textContent = IS_ZH ? '生图模型（可选）' : 'Image model (optional)';
-        var input = document.createElement('input');
-        input.type = 'text';
-        input.className = 'field';
-        input.spellcheck = false;
-        input.placeholder = IS_ZH ? '例如 gpt-image-1' : 'e.g. gpt-image-1';
-        input.value = aiImageModel();
-        input.addEventListener('input', function () { aiSetImageModel(input.value); });
-        imageRow.appendChild(caption);
-        imageRow.appendChild(input);
-        imageRow.title = IS_ZH
-          ? '「生成图片」使用的模型，需要接口支持 OpenAI 兼容的 images/generations（最好返回 base64）。留空则使用服务商默认值'
-          : 'Model used by "generate_image". The endpoint must support the OpenAI-compatible images/generations API (base64 output preferred). Leave blank for the provider default';
-        menu.appendChild(imageRow);
+        // 生图扩散模型：来自「设置 → AI 模型 → 添加模型 → 扩散模型」，可逐条开启或关闭
+        var imageTitle = document.createElement('div');
+        imageTitle.className = 'ai-image-models-title';
+        imageTitle.textContent = IS_ZH ? '生图模型（扩散模型）' : 'Image models (diffusion)';
+        menu.appendChild(imageTitle);
+        var imageConfigs = ai.imageConfigs || [];
+        if (!imageConfigs.length) {
+          var imageEmpty = document.createElement('div');
+          imageEmpty.className = 'ai-image-empty';
+          imageEmpty.textContent = IS_ZH
+            ? '还没有扩散模型。请到「设置 → AI 模型」点击「添加模型」，切换到「扩散模型」添加'
+            : 'No diffusion models yet. Go to Settings → AI Models → Add Model → Diffusion to add one.';
+          menu.appendChild(imageEmpty);
+        } else {
+          imageConfigs.forEach(function (cfg) {
+            var on = cfg.enabled !== false;
+            var row = document.createElement('div');
+            row.className = 'ai-image-model-item' + (on ? '' : ' off');
+            var name = document.createElement('span');
+            name.className = 'm-name';
+            name.textContent = aiImageModelId(cfg) || cfg.name || 'Model';
+            var provider = document.createElement('span');
+            provider.className = 'm-provider';
+            provider.textContent = aiImageProviderLabel(cfg);
+            var sw = document.createElement('button');
+            sw.type = 'button';
+            sw.className = 'ai-image-switch' + (on ? ' on' : '');
+            sw.setAttribute('role', 'switch');
+            sw.setAttribute('aria-checked', on ? 'true' : 'false');
+            sw.title = on
+              ? (IS_ZH ? '已开启，点击关闭' : 'On — click to turn off')
+              : (IS_ZH ? '已关闭，点击开启' : 'Off — click to turn on');
+            sw.addEventListener('click', function (e) {
+              e.stopPropagation();
+              aiToggleImageModel(cfg.id);
+            });
+            row.title = (aiImageModelId(cfg) || 'Model') + (cfg.name ? ' · ' + cfg.name : '') + '\n' + aiImageProviderLabel(cfg);
+            row.appendChild(name);
+            row.appendChild(provider);
+            row.appendChild(sw);
+            menu.appendChild(row);
+          });
+        }
         var manage = document.createElement('button');
         manage.type = 'button';
         manage.className = 'ai-model-item ai-model-manage';
@@ -7322,7 +7437,7 @@
           toast(IS_ZH ? '请在「设置 → AI 模型」中配置模型与 API Key' : 'Configure the model and API key in Settings → AI Models');
         }
       }
-      // —— 生图模型设置（保存在本机，按模型配置区分） ——
+      // —— 生图模型设置（兼容旧版本机配置；新配置来自设置里的扩散模型列表） ——
       function aiImageModels () {
         var parsed = null;
         try { parsed = JSON.parse(aiStoreGet('imageModels') || '{}'); } catch (e) { parsed = null; }
@@ -7336,11 +7451,65 @@
         if (typeof custom === 'string') return custom.trim();
         return AI_DEFAULT_IMAGE_MODELS[cfg.provider] || '';
       }
-      function aiSetImageModel (model) {
-        if (!ai.cfg) return;
-        var models = aiImageModels();
-        models[ai.cfg.id] = String(model || '').trim();
-        aiStoreSet('imageModels', JSON.stringify(models));
+      /**
+       * 解析生图目标：优先使用模型菜单「生图模型」里已开启的扩散模型配置；
+       * 没有任何扩散模型配置时，兼容旧版“跟随当前对话模型填写生图模型”的方式。
+       */
+      function aiResolveImageTarget () {
+        var configs = ai.imageConfigs || [];
+        var enabled = configs.filter(function (cfg) { return cfg && cfg.enabled !== false; });
+        for (var i = 0; i < enabled.length; i++) {
+          var cfg = enabled[i];
+          var p = AI_IMAGE_PROVIDERS[cfg.provider] || {};
+          var model = p.isCustom ? (cfg.customModelId || cfg.model || '') : (cfg.model || '');
+          var rawEndpoint = p.isCustom
+            ? (cfg.customEndpoint || '')
+            : (p.endpoint || cfg.customEndpoint || '');
+          var endpoint = aiNormalizeImageEndpoint(rawEndpoint);
+          if (!model || !endpoint) continue;
+          return {
+            ok: true,
+            model: model,
+            config: cfg,
+            target: {
+              endpoint: endpoint,
+              apiFormat: 'openai',
+              apiKey: cfg.apiKey || '',
+              model: model,
+              supportsVision: false
+            }
+          };
+        }
+        if (configs.length) {
+          return {
+            ok: false,
+            error: IS_ZH
+              ? '生图模型都已关闭或配置不完整。请点击面板顶部的模型名，在菜单的「生图模型」里开启至少一个扩散模型，然后重试'
+              : 'All image models are turned off or incomplete. Open the model menu at the top of the panel and turn on a diffusion model, then retry.'
+          };
+        }
+        // 没有扩散模型配置时回退到旧逻辑：当前对话模型的接口地址 + 本机生图模型名
+        var target = aiResolveTarget();
+        if (!target) return { ok: false, error: IS_ZH ? '还没有配置 AI 模型' : 'No AI model is configured' };
+        var legacyModel = aiImageModel();
+        if (!legacyModel) {
+          return {
+            ok: false,
+            error: IS_ZH
+              ? '还没有可用的生图模型。请在「设置 → AI 模型」点击「添加模型」并切换到「扩散模型」添加生图模型，再在模型菜单的「生图模型」里开启后重试'
+              : 'No image model is available. Add a diffusion model in Settings → AI Models → Add Model → Diffusion, turn it on in the model menu, then retry.'
+          };
+        }
+        if (target.apiFormat !== 'openai') {
+          return { ok: false, error: IS_ZH ? '当前模型使用的接口格式不提供生图能力' : 'The current API format does not offer image generation.' };
+        }
+        return {
+          ok: true,
+          model: legacyModel,
+          target: Object.assign({}, target, {
+            endpoint: target.endpoint.replace(/\/chat\/completions.*$/i, '') + '/images/generations'
+          })
+        };
       }
       function aiResolveTarget () {
         var cfg = ai.cfg;
@@ -7495,8 +7664,8 @@
              : '- resize_image {width,height}: scale everything (text included); resize_canvas {width,height,anchor?}: change only the canvas, anchor = tl|tc|tr|cl|cc|cr|bl|bc|br',
           zh ? '- rotate_canvas {angle:90|-90|180}；flip_canvas {axis:"horizontal"|"vertical"}；crop_canvas {x,y,width,height}'
              : '- rotate_canvas {angle:90|-90|180}; flip_canvas {axis:"horizontal"|"vertical"}; crop_canvas {x,y,width,height}',
-          zh ? '- generate_image {prompt, size?:"square"|"landscape"|"portrait"}：按描述生成图片并放入画布（需要先在模型菜单里配置生图模型）'
-             : '- generate_image {prompt, size?:"square"|"landscape"|"portrait"}: create an image from a description and place it on the canvas (needs an image model in the model menu)',
+          zh ? '- generate_image {prompt, size?:"square"|"landscape"|"portrait"}：按描述生成图片并放入画布（使用模型菜单「生图模型」里已开启的扩散模型）'
+             : '- generate_image {prompt, size?:"square"|"landscape"|"portrait"}: create an image from a description and place it on the canvas (uses the diffusion model turned on in the model menu)',
           zh ? '- undo {}、redo {}、flatten_image {}'
              : '- undo {}, redo {}, flatten_image {}'
         ].join('\n');
@@ -8704,26 +8873,19 @@
           return { ok: true, width: doc.width, height: doc.height };
         },
         /**
-         * 按文字描述生成图片并放入画布（实验性）。走当前模型配置所在服务商的
-         * OpenAI 兼容生图接口 images/generations；只有接口直接返回图片数据（base64）时才能稳定可用，
-         * 只返回图片链接的接口还需要该链接允许跨域读取。
+         * 按文字描述生成图片并放入画布（实验性）。使用模型菜单「生图模型」里
+         * 已开启的扩散模型配置（OpenAI 兼容 images/generations 接口）；只有接口直接
+         * 返回图片数据（base64）时才能稳定可用，只返回图片链接的接口还需要该链接允许跨域读取。
          */
         generate_image: function (args) {
           args = args || {};
           var prompt = String(args.prompt || '').trim();
           if (!prompt) throw new Error(IS_ZH ? '需要提供图片描述 prompt' : 'The prompt describing the image is required');
-          var target = aiResolveTarget();
-          if (!target) return { ok: false, error: IS_ZH ? '还没有配置 AI 模型' : 'No AI model is configured' };
-          var model = aiImageModel();
-          if (!model) {
-            return { ok: false, error: IS_ZH
-              ? '还没有设置生图模型。请用户点击面板顶部的模型名，在菜单底部的「生图模型」里填写服务商提供的生图模型 ID，然后重试'
-              : 'No image model is set. Ask the user to click the model name at the top of the panel and fill in "Image model", then retry.' };
-          }
-          if (target.apiFormat !== 'openai') {
-            return { ok: false, error: IS_ZH ? '当前模型使用的接口格式不提供生图能力' : 'The current API format does not offer image generation.' };
-          }
-          var endpoint = target.endpoint.replace(/\/chat\/completions.*$/i, '') + '/images/generations';
+          var resolved = aiResolveImageTarget();
+          if (!resolved.ok) return { ok: false, error: resolved.error };
+          var model = resolved.model;
+          var target = resolved.target;
+          var endpoint = target.endpoint;
           var size = aiImageSize(model, args.size);
           if (args.size !== undefined && !size.ok) {
             return { ok: false, error: IS_ZH

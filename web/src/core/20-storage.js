@@ -16,6 +16,8 @@
   var AI_ACTIVE_KEY = 'neowarp:ai-active-config-id';
   // 统一配置存储是否写过：空列表 + 已初始化 = 用户主动删光，不再回填旧缓存
   var AI_INIT_KEY = 'neowarp:ai-model-configs-initialized';
+  // 扩散模型（生图模型）配置与对话模型分开存储
+  var AI_IMAGE_CONFIGS_KEY = 'neowarp:ai-image-model-configs';
 
   /* ----------------------------- 通用设置 ----------------------------- */
   var DEFAULT_SETTINGS = {
@@ -70,6 +72,10 @@
     'id', 'name', 'provider', 'model', 'apiKey', 'apiFormat',
     'customEndpoint', 'customModelId', 'customContextLimit', 'thinkingLevel'
   ];
+  var IMAGE_CONFIG_FIELDS = [
+    'id', 'name', 'provider', 'model', 'apiKey', 'apiFormat',
+    'customEndpoint', 'customModelId', 'enabled'
+  ];
 
   function normalizeConfig (raw, index) {
     if (!raw || typeof raw !== 'object') return null;
@@ -93,6 +99,40 @@
     return cfg;
   }
 
+  /** 生图端点规范化：与主进程 ai-model-configs.js 的 normalizeImageEndpoint 一致 */
+  function normalizeImageEndpoint (url) {
+    var u = String(url || '').trim();
+    if (!u) return u;
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+    u = u.replace(/\/+$/, '');
+    if (/\/images\/generations$/i.test(u)) return u;
+    return u + '/images/generations';
+  }
+
+  function normalizeImageConfig (raw, index) {
+    if (!raw || typeof raw !== 'object') return null;
+    var cfg = {};
+    IMAGE_CONFIG_FIELDS.forEach(function (field) {
+      if (raw[field] !== undefined && raw[field] !== null) cfg[field] = raw[field];
+    });
+    if (typeof cfg.id !== 'string' || !cfg.id) cfg.id = 'imgcfg_' + Date.now() + '_' + (index || 0);
+    if (typeof cfg.provider !== 'string' || !cfg.provider) cfg.provider = 'openai';
+    if (typeof cfg.name !== 'string') cfg.name = '';
+    if (typeof cfg.model !== 'string') cfg.model = '';
+    if (typeof cfg.apiKey !== 'string') cfg.apiKey = '';
+    cfg.apiFormat = 'openai';
+    if (typeof cfg.customEndpoint !== 'string') cfg.customEndpoint = '';
+    cfg.customEndpoint = normalizeImageEndpoint(cfg.customEndpoint);
+    if (typeof cfg.customModelId !== 'string') cfg.customModelId = '';
+    cfg.enabled = typeof cfg.enabled === 'boolean' ? cfg.enabled : true;
+    return cfg;
+  }
+
+  function getImageModelConfigs () {
+    var list = util.readJSON(AI_IMAGE_CONFIGS_KEY, []) || [];
+    return (Array.isArray(list) ? list : []).map(normalizeImageConfig).filter(Boolean);
+  }
+
   function getAiModelConfigs () {
     var list = util.readJSON(AI_CONFIGS_KEY, []) || [];
     var configs = (Array.isArray(list) ? list : []).map(normalizeConfig).filter(Boolean);
@@ -106,24 +146,31 @@
     return {
       configs: configs,
       activeId: activeId,
-      initialized: util.readJSON(AI_INIT_KEY, false) === true
+      initialized: util.readJSON(AI_INIT_KEY, false) === true,
+      imageConfigs: getImageModelConfigs()
     };
   }
 
   function saveAiModelConfigs (payload) {
     var input = payload || {};
+    var current = getAiModelConfigs();
     var list = input.configs === undefined || input.configs === null
-      ? getAiModelConfigs().configs
+      ? current.configs
       : input.configs;
     var configs = (Array.isArray(list) ? list : []).map(normalizeConfig).filter(Boolean);
-    var activeId = typeof input.activeId === 'string' ? input.activeId : null;
+    var activeId = typeof input.activeId === 'string' ? input.activeId : current.activeId;
     if (!activeId || !configs.some(function (cfg) { return cfg.id === activeId; })) {
       activeId = configs.length ? configs[0].id : null;
     }
     util.writeJSON(AI_CONFIGS_KEY, configs);
     util.writeLocal(AI_ACTIVE_KEY, activeId);
     util.writeJSON(AI_INIT_KEY, true);
-    var result = { configs: configs, activeId: activeId, initialized: true };
+    if (input.imageConfigs !== undefined && input.imageConfigs !== null) {
+      var imageConfigs = (Array.isArray(input.imageConfigs) ? input.imageConfigs : [])
+        .map(normalizeImageConfig).filter(Boolean);
+      util.writeJSON(AI_IMAGE_CONFIGS_KEY, imageConfigs);
+    }
+    var result = { configs: configs, activeId: activeId, initialized: true, imageConfigs: getImageModelConfigs() };
     emitAiConfigsChanged(result);
     return result;
   }

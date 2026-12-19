@@ -127,7 +127,9 @@ const getConfiguredTargetOrigins = () => {
   try {
     // 延迟 require：ai-model-configs 也依赖本模块，顶层 require 会形成循环依赖
     const {getModelConfigs} = require('./ai-model-configs');
-    configs = (getModelConfigs() || {}).configs || [];
+    const state = getModelConfigs() || {};
+    // 对话模型与生图扩散模型保存的自定义端点都属于用户配置过的目标
+    configs = (state.configs || []).concat(state.imageConfigs || []);
   } catch (error) {
     configs = [];
   }

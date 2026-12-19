@@ -314,6 +314,18 @@ class Settings {
   }
 
   /**
+   * 生图扩散模型配置列表（桌面设置里以「扩散模型」添加，图片编辑器 AI 中按条开关）。
+   * 每项形状：{id, name, provider, model, apiKey, apiFormat, customEndpoint,
+   * customModelId, enabled}，与对话模型配置分开存储、互不影响。
+   */
+  get aiImageModelConfigs () {
+    return Array.isArray(this.data.aiImageModelConfigs) ? this.data.aiImageModelConfigs : [];
+  }
+  set aiImageModelConfigs (aiImageModelConfigs) {
+    this.data.aiImageModelConfigs = Array.isArray(aiImageModelConfigs) ? aiImageModelConfigs : [];
+  }
+
+  /**
    * 统一 AI 模型配置存储是否已被写入过。用于区分「旧版本首次迁移」
    * 与「用户主动删光了全部配置」，避免本地旧缓存把已删除的配置迁回来。
    */

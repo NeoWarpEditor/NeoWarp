@@ -22,6 +22,29 @@ const CONFIG_FIELDS = [
   'contextLimit', 'maxOutput'
 ];
 
+// 扩散模型（生图模型）配置字段：与对话模型配置分开存放，避免被 AI 助手 / SOLO
+// 当成对话模型展示，也避免互相覆盖
+const IMAGE_CONFIG_FIELDS = [
+  'id', 'name', 'provider', 'model', 'apiKey', 'apiFormat',
+  'customEndpoint', 'customModelId', 'enabled'
+];
+
+/**
+ * 规范化生图端点：兼容 base URL（如 https://api.openai.com/v1）与完整端点，
+ * 统一补全为 …/images/generations（生图链路走 OpenAI 兼容的 images/generations）。
+ * 与桌面设置 / 图片编辑器里的 normalizeImageEndpoint 保持同一实现。
+ * @param {string} url
+ * @returns {string}
+ */
+function normalizeImageEndpoint (url) {
+  let u = String(url || '').trim();
+  if (!u) return u;
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  u = u.replace(/\/+$/, '');
+  if (/\/images\/generations$/i.test(u)) return u;
+  return u + '/images/generations';
+}
+
 /**
  * 规范化自定义端点：兼容用户填 base URL（如 https://api.siliconflow.cn/v1）
  * 或完整端点两种习惯。补全的路径由 API 格式决定，三种格式各有一套：
@@ -129,6 +152,46 @@ function normalizeConfig (raw, index) {
 }
 
 /**
+ * 规范化一条扩散模型（生图模型）配置。
+ * @param {object} raw
+ * @param {number} [index]
+ * @returns {object|null}
+ */
+function normalizeImageConfig (raw, index) {
+  if (!raw || typeof raw !== 'object') return null;
+  const cfg = {};
+  for (const key of IMAGE_CONFIG_FIELDS) {
+    if (raw[key] !== undefined && raw[key] !== null) {
+      cfg[key] = raw[key];
+    }
+  }
+  if (typeof cfg.id !== 'string' || !cfg.id) {
+    cfg.id = 'imgcfg_' + Date.now() + '_' + (index || 0);
+  }
+  if (typeof cfg.provider !== 'string' || !cfg.provider) cfg.provider = 'openai';
+  if (typeof cfg.name !== 'string') cfg.name = '';
+  if (typeof cfg.model !== 'string') cfg.model = '';
+  if (typeof cfg.apiKey !== 'string') cfg.apiKey = '';
+  // 扩散模型统一走 OpenAI 兼容的 images/generations 接口
+  cfg.apiFormat = 'openai';
+  if (typeof cfg.customEndpoint !== 'string') cfg.customEndpoint = '';
+  cfg.customEndpoint = normalizeImageEndpoint(cfg.customEndpoint);
+  if (typeof cfg.customModelId !== 'string') cfg.customModelId = '';
+  // 在图片编辑器 AI 菜单里可逐条开启/关闭；未声明时默认开启
+  cfg.enabled = typeof cfg.enabled === 'boolean' ? cfg.enabled : true;
+  return cfg;
+}
+
+/**
+ * 读出生图扩散模型配置（规范化，不落盘）。
+ * @returns {Array<object>}
+ */
+function getImageModelConfigs () {
+  const stored = Array.isArray(settings.aiImageModelConfigs) ? settings.aiImageModelConfigs : [];
+  return stored.map(normalizeImageConfig).filter(Boolean);
+}
+
+/**
  * 旧版 settings.aiProviders（{provider, apiKey, model, customEndpoint}）迁移
  * 为一条模型配置。仅在统一存储为空时调用一次。
  */
@@ -187,7 +250,8 @@ function getModelConfigs () {
   return {
     configs,
     activeId: resolveActiveConfigId(activeId, configs),
-    initialized: settings.aiModelConfigsInitialized
+    initialized: settings.aiModelConfigsInitialized,
+    imageConfigs: getImageModelConfigs()
   };
 }
 
@@ -196,10 +260,11 @@ function getModelConfigs () {
  * @param {Array<object>} configs
  * @param {string|null} activeId
  * @param {Electron.WebContents|null} sender 发起方的 webContents，广播时跳过
- * @returns {Promise<{configs: Array<object>, activeId: string|null, initialized: boolean}>}
+ * @param {Array<object>|undefined} [imageConfigs] 扩散模型配置；缺省保持现有列表不变
+ * @returns {Promise<{configs: Array<object>, activeId: string|null, initialized: boolean, imageConfigs: Array<object>}>}
  */
-async function saveModelConfigs (configs, activeId, sender) {
-  // configs 缺省表示只改激活项：沿用现有列表，避免调用方漏传清空配置
+async function saveModelConfigs (configs, activeId, sender, imageConfigs) {
+  // configs 缺省表示只改激活项/生图模型：沿用现有列表，避免调用方漏传清空配置
   const list = configs === undefined || configs === null
     ? settings.aiModelConfigs
     : configs;
@@ -208,16 +273,24 @@ async function saveModelConfigs (configs, activeId, sender) {
     .filter(Boolean)
     // 已下线的内置免费模型不入库（旧渲染端仍可能带着它们回传）
     .filter((cfg) => !isLegacyFreeConfig(cfg));
-  const id = resolveActiveConfigId(activeId, normalized);
+  // activeId 缺省（例如只保存生图模型开关）时沿用当前激活项，不能回落到第一条
+  const id = activeId === undefined
+    ? resolveActiveConfigId(settings.activeAiModelConfigId, normalized)
+    : resolveActiveConfigId(activeId, normalized);
   settings.aiModelConfigs = normalized;
   settings.activeAiModelConfigId = id;
   // 统一存储已是真源，清掉旧版字段，避免删光配置后又被迁回来
   settings.aiProviders = {};
   // 标记统一存储已写过：空列表代表用户删光了配置，后续读取不再回填旧缓存
   settings.aiModelConfigsInitialized = true;
+  if (imageConfigs !== undefined && imageConfigs !== null) {
+    settings.aiImageModelConfigs = (Array.isArray(imageConfigs) ? imageConfigs : [])
+      .map(normalizeImageConfig)
+      .filter(Boolean);
+  }
   await settings.save();
   broadcastAiModelConfigsChanged(sender || null);
-  return {configs: normalized, activeId: id, initialized: true};
+  return {configs: normalized, activeId: id, initialized: true, imageConfigs: getImageModelConfigs()};
 }
 
 /**
@@ -262,7 +335,8 @@ function registerAiModelConfigIpc (ipc) {
     const result = await saveModelConfigs(
       payload && payload.configs,
       payload && payload.activeId,
-      event.sender
+      event.sender,
+      payload && payload.imageConfigs
     );
     // 广播跳过了发起者，这里把最终（含规范化）结果回给发起方
     event.sender.send('ai-model-configs-changed', result);
@@ -292,7 +366,10 @@ function registerAiModelConfigIpc (ipc) {
 module.exports = {
   getModelConfigs,
   saveModelConfigs,
+  getImageModelConfigs,
   normalizeCustomEndpoint,
+  normalizeImageEndpoint,
+  normalizeImageConfig,
   broadcastAiModelConfigsChanged,
   registerAiModelConfigIpc
 };
