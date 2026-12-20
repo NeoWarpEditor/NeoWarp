@@ -48,7 +48,7 @@
     "postcss-simple-vars": "^6.0.3",
     "process": "^0.11.10",
     "scratch-gui": "github:TurboWarp/scratch-gui#develop",
-    "sharp": "^0.35.1",
+    "sharp": "^0.35.6",
     "style-loader": "^4.0.0",
     "to-ico": "^1.1.5",
     "url": "^0.11.0",
