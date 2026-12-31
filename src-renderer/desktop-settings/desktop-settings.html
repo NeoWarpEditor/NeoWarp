@@ -135,9 +135,14 @@
         align-items: center;
         justify-content: center;
       }
-      .app-icon svg {
-        width: 18px;
-        height: 18px;
+      .app-icon img {
+        width: 100%;
+        height: 100%;
+        padding: 2px;
+        box-sizing: border-box;
+        object-fit: contain;
+        /* 默认 Logo 原图四周透明留白较多，缩略时裁到图案区域 */
+        object-view-box: inset(20%);
       }
       .sidebar-title {
         font-size: 14px;
@@ -626,6 +631,18 @@
       }
       .update-status-message a:hover {
         text-decoration: underline;
+      }
+
+      /* 其他版本（移动端）下载入口 */
+      .other-versions-card {
+        margin-top: 14px;
+      }
+      .other-version-btn {
+        text-decoration: none;
+      }
+      .other-version-btn:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
       }
 
       /* Button (filled / outline) */
@@ -1690,7 +1707,7 @@
       <aside class="sidebar">
         <div class="sidebar-header">
           <div class="app-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+            <img class="app-icon-logo" alt="NeoWarp" hidden>
           </div>
           <div class="sidebar-header-text">
             <div class="sidebar-title"></div>
@@ -1801,6 +1818,28 @@
           </div>
           <div class="alert alert-warning update-checker-warning" hidden></div>
           <p class="update-status-message"></p>
+          <!-- NeoWarp: 其他版本（鸿蒙版 / 安卓版）下载入口 -->
+          <div class="card other-versions-card">
+            <div class="setting-row">
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect><line x1="10.5" y1="18" x2="13.5" y2="18"></line></svg>
+              </div>
+              <div class="setting-info">
+                <div class="setting-label other-versions-label"></div>
+                <div class="setting-desc other-versions-desc"></div>
+              </div>
+              <div class="setting-control">
+                <a class="btn btn-secondary other-version-btn" href="https://github.com/NeoWarpEditor/NeoWarp-for-HarmonyOS/releases" target="_blank" rel="noreferrer">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span class="other-version-harmonyos-text"></span>
+                </a>
+                <a class="btn btn-secondary other-version-btn" href="https://github.com/NeoWarpEditor/NeoWarp-for-Android/releases" target="_blank" rel="noreferrer">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span class="other-version-android-text"></span>
+                </a>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- UI Settings -->
@@ -1886,6 +1925,23 @@
               <div class="setting-control">
                 <label class="toggle">
                   <input type="checkbox" class="context-menu-glass-checkbox" autocomplete="off">
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+            <!-- NeoWarp: 关闭主页时最小化到托盘。开启后关闭主页窗口仅隐藏到
+                 系统托盘，其它窗口保持不变；可从托盘菜单重新显示主页或退出。 -->
+            <div class="setting-row" id="closeHomeToTrayRow" hidden>
+              <div class="row-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M12 8v5"></path><path d="M9.5 11l2.5 2.5 2.5-2.5"></path><path d="M4 20h16"></path></svg>
+              </div>
+              <div class="setting-info">
+                <div class="setting-label close-home-to-tray-label"></div>
+                <div class="setting-desc close-home-to-tray-desc"></div>
+              </div>
+              <div class="setting-control">
+                <label class="toggle">
+                  <input type="checkbox" class="close-home-to-tray-checkbox" autocomplete="off">
                   <span class="toggle-slider"></span>
                 </label>
               </div>
@@ -2222,8 +2278,8 @@
               </div>
             </div>
           </div>
-          <div class="alert alert-warning associations-note" hidden></div>
           <div class="alert alert-danger associations-error" hidden></div>
+          <div class="alert alert-warning associations-note" hidden></div>
         </section>
 
         <!-- AI Models -->
@@ -2337,6 +2393,16 @@
       checkUpdateLabel.textContent = strings['desktop-settings.check-for-updates'] || '检查更新';
       checkUpdateDesc.textContent = strings['desktop-settings.check-for-updates-desc'] || '从 GitHub 手动检查最新版本';
       checkBtnText.textContent = strings['desktop-settings.check-now'] || '立即检查';
+
+      // ===== 其他版本（移动端）下载入口 =====
+      document.querySelector('.other-versions-label').textContent =
+        strings['desktop-settings.other-versions'] || '其他版本';
+      document.querySelector('.other-versions-desc').textContent =
+        strings['desktop-settings.other-versions-desc'] || '前往 GitHub 下载鸿蒙版或安卓版';
+      document.querySelector('.other-version-harmonyos-text').textContent =
+        strings['desktop-settings.other-versions-harmonyos'] || '鸿蒙版';
+      document.querySelector('.other-version-android-text').textContent =
+        strings['desktop-settings.other-versions-android'] || '安卓版';
 
       let isChecking = false;
       checkForUpdatesBtn.onclick = async () => {
@@ -2804,6 +2870,21 @@
         DesktopSettingsPreload.setContextMenuGlass(contextMenuGlassCheckbox.checked);
       };
 
+      // ===== 关闭主页时最小化到托盘 =====
+      // 开关即时生效：关闭主页窗口时由主进程决定隐藏到托盘还是正常关闭，
+      // 对已经打开的其它窗口没有任何影响。
+      const closeHomeToTrayRow = document.getElementById('closeHomeToTrayRow');
+      const closeHomeToTrayCheckbox = document.querySelector('.close-home-to-tray-checkbox');
+      if (settings.closeHomeToTraySupported) {
+        closeHomeToTrayRow.hidden = false;
+        document.querySelector('.close-home-to-tray-label').textContent = strings['desktop-settings.close-home-to-tray'];
+        document.querySelector('.close-home-to-tray-desc').textContent = strings['desktop-settings.close-home-to-tray-desc'];
+        closeHomeToTrayCheckbox.checked = settings.closeHomeToTray === true;
+        closeHomeToTrayCheckbox.onchange = () => {
+          DesktopSettingsPreload.setCloseHomeToTray(closeHomeToTrayCheckbox.checked);
+        };
+      }
+
       // ===== Interface language =====
       // 语言名固定用母语书写，不随界面语言变化，因此不经过 l10n。
       const languageSegments = Array.from(document.querySelectorAll('#languageSegmented .segment'));
@@ -2867,6 +2948,11 @@
       let defaultLogoDataUrl = null;
       DesktopSettingsPreload.getDefaultLogo().then((dataUrl) => {
         defaultLogoDataUrl = dataUrl;
+        const appIconLogo = document.querySelector('.app-icon-logo');
+        if (appIconLogo && dataUrl) {
+          appIconLogo.src = dataUrl;
+          appIconLogo.hidden = false;
+        }
         renderLogoPreview();
       });
 
@@ -3259,6 +3345,7 @@
             console.error(error);
             associationsError.textContent = strings['desktop-settings.associations-error'].replace('{error}', error.message);
             associationsError.hidden = false;
+            associationsError.scrollIntoView({block: 'nearest'});
             // 操作失败时回到真实状态
             try {
               syncAssociationCheckboxes(await DesktopSettingsPreload.getFileAssociations());
@@ -3550,7 +3637,7 @@
           layers + '</div>';
       }
 
-      // 模型信息更新于 2026-11，来源：各厂商官方模型/定价文档（OpenAI 部分参照
+      // 模型信息更新于 2026-12，来源：各厂商官方模型/定价文档（OpenAI 部分参照
       // Azure OpenAI 模型表）。上下文与最大输出按厂商公告填写；已停售/退役的
       // 旧模型不再列出（DeepSeek v4-flash、Qwen3.7-max/Qwen3.6 等）。
       const AI_PROVIDERS = {
@@ -3624,6 +3711,10 @@
             // Highspeed 为 2-3 倍速档。
             { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', supportsReasoning: true, supportsVision: true, alwaysThinking: true, contextLimit: 1000000, maxOutput: 1048576 },
             { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed', supportsReasoning: true, supportsVision: true, alwaysThinking: true, contextLimit: 1000000, maxOutput: 1048576 },
+            // K3.2 Flash（2026-12）是 Kimi 首个 Flash 模型：1M 上下文、原生图片/视频输入，
+            // 思考常开（reasoning_effort 支持 low/medium/high/xhigh/max），
+            // max_completion_tokens 默认 131072、最大 1048576，适合日常高吞吐任务与子代理。
+            { id: 'kimi-k3.2-flash', name: 'Kimi K3.2 Flash', supportsReasoning: true, supportsVision: true, alwaysThinking: true, contextLimit: 1000000, maxOutput: 1048576 },
             // K3 始终开启思考模式（无法关闭），max_completion_tokens 默认 131072
             { id: 'kimi-k3', name: 'Kimi K3', supportsReasoning: true, supportsVision: true, alwaysThinking: true, contextLimit: 1000000, maxOutput: 131072 }
           ],
@@ -3680,15 +3771,16 @@
           endpoint: 'https://api.anthropic.com/v1/messages',
           apiFormat: 'anthropic',
           supportsVision: true,
-          // Claude Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5（2026-12）均为
-          // 1M 上下文 / 128K 输出，支持自适应思考。
+          // Claude Fable 5.2 / Opus 5.6 / Sonnet 5.6 / Haiku 5.5（2026-12）均为
+          // 1M 上下文 / 128K 输出，支持自适应思考；Opus 5.6 与 Sonnet 5.6 于
+          // 2026-12-21 发布，接替同价位的 5.5，思考常开。
           models: [
             { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', supportsReasoning: true, contextLimit: 1000000, maxOutput: 128000 },
-            { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', supportsReasoning: true, contextLimit: 1000000, maxOutput: 128000 },
-            { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', supportsReasoning: true, contextLimit: 1000000, maxOutput: 128000 },
+            { id: 'claude-opus-5-6', name: 'Claude Opus 5.6', supportsReasoning: true, contextLimit: 1000000, maxOutput: 128000 },
+            { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6', supportsReasoning: true, contextLimit: 1000000, maxOutput: 128000 },
             { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', supportsReasoning: true, contextLimit: 1000000, maxOutput: 128000 }
           ],
-          defaultModel: 'claude-sonnet-5-5'
+          defaultModel: 'claude-sonnet-5-6'
         },
         // Ollama 本地推理（/api/chat）：模型列表可用“拉取模型”从 /api/tags 同步
         ollama: {

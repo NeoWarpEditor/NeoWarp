@@ -5,7 +5,7 @@ const privilegedFetch = require('./fetch');
 const openExternal = require('./open-external');
 
 const currentVersion = packageJSON.version;
-const GITHUB_REPO = 'Shiyuan-318/NeoWarp';
+const GITHUB_REPO = 'NeoWarpEditor/NeoWarp';
 const GITHUB_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases`;
 
 /**

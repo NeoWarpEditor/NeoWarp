@@ -1,13 +1,13 @@
 const path = require('path');
 const fsPromises = require('fs/promises');
-const {app, dialog, nativeTheme, shell} = require('electron');
+const {app, dialog, Menu, nativeImage, nativeTheme, shell, Tray} = require('electron');
 const AbstractWindow = require('./abstract');
 const DesktopSettingsWindow = require('./desktop-settings');
 const settings = require('../settings');
 const {getEffectiveTheme} = require('../effective-theme');
 const {getRecentProjects} = require('../recent-projects');
 const {APP_NAME} = require('../brand');
-const {getLocale} = require('../l10n');
+const {getLocale, translate} = require('../l10n');
 const HandoffServer = require('../handoff-server');
 const packageJSON = require('../../package.json');
 
@@ -21,6 +21,23 @@ class HomeWindow extends AbstractWindow {
 
     this.window.setTitle(APP_NAME);
 
+    // NeoWarp: 开启「关闭主页时最小化到托盘」后，关闭窗口只隐藏主页，
+    // 其它窗口与应用状态保持不变；托盘菜单可重新显示主页或退出。
+    this.window.on('close', (event) => {
+      if (this.shouldHideToTray()) {
+        event.preventDefault();
+        this.window.hide();
+      }
+    });
+    // 主页重新显示（托盘菜单 / 再次启动 / mac 激活）时移除托盘图标
+    this.window.on('show', () => {
+      HomeWindow.destroyTray();
+    });
+    // Windows 关机/注销时不会触发 before-quit，直接放行关闭
+    this.window.on('query-session-end', () => {
+      HomeWindow.isQuitting = true;
+    });
+
     // 主页内嵌的接续会话：面板打开时运行，关闭面板/窗口即停止
     this.handoffServer = null;
     this.handoffStarting = null;
@@ -28,6 +45,7 @@ class HomeWindow extends AbstractWindow {
     this.window.on('closed', () => {
       // 窗口已销毁，stop 只负责关闭服务与清理临时文件
       this.stopHandoffSession().catch(() => {});
+      HomeWindow.destroyTray();
     });
     // 主页重载（切换语言 / Ctrl+R）时旧面板随页面一起消失，服务必须一并作废，
     // 否则旧二维码在后台仍然可用
@@ -464,10 +482,126 @@ class HomeWindow extends AbstractWindow {
     return `${(value / 1024 / 1024).toFixed(1)} MB`;
   }
 
+  /**
+   * 当前关闭主页时是否应隐藏到托盘。
+   * 托盘创建失败（如系统不支持托盘）时返回 false，退回正常关闭，
+   * 避免窗口被隐藏后用户无法找回。
+   * @returns {boolean}
+   */
+  shouldHideToTray () {
+    if (HomeWindow.isQuitting || !settings.closeHomeToTray) {
+      return false;
+    }
+    return HomeWindow.ensureTray();
+  }
+
+  static tray = null;
+
+  static isQuitting = false;
+
+  static buildTrayMenu () {
+    return Menu.buildFromTemplate([
+      {
+        label: translate('tray.show-home'),
+        click: () => {
+          HomeWindow.show();
+        }
+      },
+      {
+        type: 'separator'
+      },
+      {
+        label: translate('tray.quit').replace('{APP_NAME}', APP_NAME),
+        click: () => {
+          HomeWindow.isQuitting = true;
+          app.quit();
+        }
+      }
+    ]);
+  }
+
+  /**
+   * 确保托盘图标存在（仅在主页隐藏到托盘期间显示）。
+   * @returns {boolean} 托盘是否可用
+   */
+  static ensureTray () {
+    if (HomeWindow.tray && !HomeWindow.tray.isDestroyed()) {
+      return true;
+    }
+    let tray = null;
+    try {
+      const iconPath = AbstractWindow.getIconPath();
+      if (!iconPath) {
+        return false;
+      }
+      let icon = nativeImage.createFromPath(iconPath);
+      if (icon.isEmpty()) {
+        return false;
+      }
+      const iconSize = process.platform === 'darwin' ? 18 : 32;
+      icon = icon.resize({width: iconSize, height: iconSize});
+      tray = new Tray(icon);
+      tray.setToolTip(APP_NAME);
+      tray.setContextMenu(HomeWindow.buildTrayMenu());
+      tray.on('click', () => {
+        HomeWindow.show();
+      });
+      tray.on('double-click', () => {
+        HomeWindow.show();
+      });
+      HomeWindow.tray = tray;
+      return true;
+    } catch (error) {
+      console.error('Failed to create home tray icon:', error);
+      if (tray) {
+        try {
+          tray.destroy();
+        } catch (destroyError) {
+          // ignore
+        }
+      }
+      HomeWindow.tray = null;
+      return false;
+    }
+  }
+
+  static refreshTrayMenu () {
+    if (!HomeWindow.tray || HomeWindow.tray.isDestroyed()) {
+      return;
+    }
+    HomeWindow.tray.setToolTip(APP_NAME);
+    HomeWindow.tray.setContextMenu(HomeWindow.buildTrayMenu());
+  }
+
+  static destroyTray () {
+    if (!HomeWindow.tray) {
+      return;
+    }
+    try {
+      HomeWindow.tray.destroy();
+    } catch (error) {
+      // 托盘已被销毁时忽略
+    }
+    HomeWindow.tray = null;
+  }
+
   static show () {
+    // 任何显式显示主页都说明应用不在退出流程中
+    HomeWindow.isQuitting = false;
     const window = AbstractWindow.singleton(HomeWindow);
+    if (window.window.isMinimized()) {
+      window.window.restore();
+    }
     window.show();
   }
 }
+
+app.on('before-quit', () => {
+  HomeWindow.isQuitting = true;
+});
+
+app.on('will-quit', () => {
+  HomeWindow.destroyTray();
+});
 
 module.exports = HomeWindow;

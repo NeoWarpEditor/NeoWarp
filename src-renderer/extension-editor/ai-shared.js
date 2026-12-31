@@ -593,6 +593,7 @@
       models: [
         {id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro'},
         {id: 'kimi-k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed'},
+        {id: 'kimi-k3.2-flash', name: 'Kimi K3.2 Flash'},
         {id: 'kimi-k3', name: 'Kimi K3'}
       ],
       defaultModel: 'kimi-k3.1-pro'
@@ -634,11 +635,11 @@
       apiFormat: 'anthropic',
       models: [
         {id: 'claude-fable-5-2', name: 'Claude Fable 5.2'},
-        {id: 'claude-opus-5-5', name: 'Claude Opus 5.5'},
-        {id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5'},
+        {id: 'claude-opus-5-6', name: 'Claude Opus 5.6'},
+        {id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6'},
         {id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5'}
       ],
-      defaultModel: 'claude-sonnet-5-5'
+      defaultModel: 'claude-sonnet-5-6'
     },
     // Ollama 本地推理（/api/chat）
     ollama: {

@@ -13,13 +13,13 @@
     {
       "src": "logo.png",
       "type": "image/png",
-      "sizes": "720x720",
+      "sizes": "1536x1536",
       "purpose": "any"
     },
     {
       "src": "logo.png",
       "type": "image/png",
-      "sizes": "720x720",
+      "sizes": "1536x1536",
       "purpose": "maskable"
     }
   ]

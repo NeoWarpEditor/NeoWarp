@@ -924,6 +924,15 @@ p {
 [data-compact-window-style="compact"] :global([class*="menu-bar_account-info-group_"]) {
   -webkit-app-region: drag;
 }
+/* 模态弹窗（扩展库全屏面板、扩展详情等）通过 ReactModal 门户挂在 body 下，
+   视觉上压在顶栏之上，但其 DOM 不是顶栏后代：Electron 的 drag 区按区域
+   并集计算、不随 z-index 让位，顶栏 36px 的拖拽区会继续抢占弹窗左上角
+   「返回」按钮的点击（表现为点不动）。模态打开期间整块遮罩及内容显式
+   声明 no-drag，从拖拽区里扣掉，关闭后顶栏恢复可拖动。 */
+[data-compact-window-style="compact"] :global([class*="modal-overlay"]),
+[data-compact-window-style="compact"] :global([class*="modal-overlay"]) * {
+  -webkit-app-region: no-drag;
+}
 
 /* 深色模式顶栏是悬浮圆角样式（见上方深色规则），兼作标题栏时必须变成
    通顶直角贴边的一行，与系统按钮区底色拼成同一行标题栏 */

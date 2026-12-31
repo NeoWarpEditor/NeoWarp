@@ -83,6 +83,14 @@
     "string": "Learn more",
     "developer_comment": "macOS menu bar item to learn more"
   },
+  "tray.show-home": {
+    "string": "Show Home",
+    "developer_comment": "Tray menu item to reopen the home page window"
+  },
+  "tray.quit": {
+    "string": "Quit {APP_NAME}",
+    "developer_comment": "Tray menu item to quit the application"
+  },
   "context.add-to-dictionary": {
     "string": "Add to Dictionary",
     "developer_comment": "Context menu item that appears when right clicking on a misspelled word"
@@ -347,6 +355,14 @@
     "string": "Show the editor's right-click menu with a translucent blurred background. Toggles apply immediately without restarting",
     "developer_comment": "Description of the context menu frosted glass toggle in desktop settings UI section"
   },
+  "desktop-settings.close-home-to-tray": {
+    "string": "Minimize home page to tray when closed",
+    "developer_comment": "Toggle in desktop settings UI section to hide the home window in the system tray when closed instead of closing it"
+  },
+  "desktop-settings.close-home-to-tray-desc": {
+    "string": "When the home page is closed, hide it in the system tray while other windows stay unchanged. Use the tray icon to reopen the home page or quit NeoWarp",
+    "developer_comment": "Description of the minimize home page to tray toggle in desktop settings UI section"
+  },
   "desktop-settings.check-for-updates": {
     "string": "Check for Updates",
     "developer_comment": "Label in desktop settings for manual update check"
@@ -358,6 +374,22 @@
   "desktop-settings.check-now": {
     "string": "Check Now",
     "developer_comment": "Button text in desktop settings to check for updates"
+  },
+  "desktop-settings.other-versions": {
+    "string": "Other Versions",
+    "developer_comment": "Label in desktop settings updates page for downloading mobile versions"
+  },
+  "desktop-settings.other-versions-desc": {
+    "string": "Download NeoWarp for HarmonyOS or Android from GitHub",
+    "developer_comment": "Description in desktop settings updates page for mobile version download buttons"
+  },
+  "desktop-settings.other-versions-harmonyos": {
+    "string": "HarmonyOS",
+    "developer_comment": "Button text in desktop settings updates page linking to the HarmonyOS releases page"
+  },
+  "desktop-settings.other-versions-android": {
+    "string": "Android",
+    "developer_comment": "Button text in desktop settings updates page linking to the Android releases page"
   },
   "desktop-settings.checking": {
     "string": "Checking...",
@@ -462,6 +494,10 @@
   "desktop-settings.associations-unsupported": {
     "string": "File associations can only be managed on Windows.",
     "developer_comment": "Shown instead of the file associations toggles on platforms where they are not supported"
+  },
+  "desktop-settings.association-locked": {
+    "string": "Windows is keeping {ext} assigned to a protected default-app choice that could not be changed directly. Right-click a {ext} file and choose Open with > Choose another app > NeoWarp (Always), or change its default app in Windows Settings.",
+    "developer_comment": "Error shown in desktop settings when Windows protects UserChoice and prevents programmatic change of a file association"
   },
   "desktop-settings.associations-error": {
     "string": "Failed to update file association: {error}",

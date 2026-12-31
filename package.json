@@ -63,10 +63,10 @@
   "homepage": "https://np.sy1.top/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Shiyuan-318/NeoWarp.git"
+    "url": "git+https://github.com/NeoWarpEditor/NeoWarp.git"
   },
   "bugs": {
-    "url": "https://github.com/Shiyuan-318/NeoWarp/issues",
+    "url": "https://github.com/NeoWarpEditor/NeoWarp/issues",
     "email": "shiyuan318@outlook.com"
   },
   "main": "./src-main/entrypoint.js",
@@ -88,6 +88,10 @@
       {
         "from": "art/icon.png",
         "to": "icon.png"
+      },
+      {
+        "from": "art/icon-titlebar.png",
+        "to": "icon-titlebar.png"
       },
       {
         "from": "art/icon.svg",
@@ -113,17 +117,20 @@
       "artifactName": "${productName}-MS-Store-${version}-${arch}.${ext}",
       "applicationId": "NeoWarp",
       "displayName": "NeoWarp",
-      "identityName": "Shiyuan.NeoWarpDesktop",
-      "publisher": "CN=Shiyuan",
+      "identityName": "Shiyuan.NeoWarp",
+      "publisher": "CN=5FA3A878-737C-4493-BF44-008D7E6527E8",
       "publisherDisplayName": "Shiyuan",
       "backgroundColor": "#4c97ff",
       "showNameOnTiles": true,
       "languages": [
-        "en-US",
-        "nl",
-        "de",
-        "it",
-        "ko"
+        "zh-CN",
+        "en-US"
+      ],
+      "capabilities": [
+        "internetClient",
+        "privateNetworkClientServer",
+        "microphone",
+        "webcam"
       ]
     },
     "nsis": {

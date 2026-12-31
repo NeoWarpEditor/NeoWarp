@@ -48,6 +48,8 @@ class DesktopSettingsWindow extends AbstractWindow {
           compactWindowStyleSupported: process.platform === 'win32',
           topBarDeviceStats: settings.topBarDeviceStats,
           contextMenuGlass: settings.contextMenuGlass,
+          closeHomeToTray: settings.closeHomeToTray,
+          closeHomeToTraySupported: true,
           microphone: settings.microphone,
           camera: settings.camera,
           hardwareAcceleration: settings.hardwareAcceleration,
@@ -204,6 +206,8 @@ class DesktopSettingsWindow extends AbstractWindow {
         }
         // 主页界面文案随语言变化：重载主页窗口使其以新 locale 重新渲染
         const HomeWindow = require('./home');
+        // 托盘菜单文案同步切换（主页隐藏到托盘时可能正处于打开状态）
+        HomeWindow.refreshTrayMenu();
         for (const w of AbstractWindow.getWindowsByClass(HomeWindow)) {
           if (!w.window.isDestroyed()) {
             w.reload();
@@ -349,6 +353,17 @@ class DesktopSettingsWindow extends AbstractWindow {
           editorWindow.window.webContents.send('context-menu-glass-changed', contextMenuGlass);
         }
       }
+    });
+
+    // NeoWarp: 关闭主页时最小化到托盘（桌面设置 → UI 设置）。
+    // 开启后关闭主页窗口只隐藏到托盘，其它窗口不受影响；开关即时生效，
+    // 由主页窗口关闭时读取当前配置决定隐藏或正常关闭。
+    this.ipc.handle('set-close-home-to-tray', async (event, closeHomeToTray) => {
+      if (typeof closeHomeToTray !== 'boolean') {
+        return;
+      }
+      settings.closeHomeToTray = closeHomeToTray;
+      await settings.save();
     });
 
     this.ipc.handle('set-home-logo', async (event, homeLogo) => {

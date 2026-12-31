@@ -1,6 +1,7 @@
 const {execFile} = require('child_process');
 const path = require('path');
 const {APP_NAME} = require('./brand');
+const {translate} = require('./l10n');
 
 // 允许用户在桌面设置中勾选关联/取消关联的扩展名。
 // .sb3/.np1/.npnp/.viewsb3 是 NeoWarp 支持的工程格式，默认由安装器关联；
@@ -55,6 +56,30 @@ const REG_EXE = path.join(
 );
 
 const isSupported = () => process.platform === 'win32' && !process.windowsStore;
+
+// 便携版启动时 process.execPath 指向临时解压目录，重启后路径会失效，
+// 因此优先使用 electron-builder 便携版启动器传入的真实 exe 路径。
+const getAppExePath = () => process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+
+const normalizePathText = (text) => String(text || '').replace(/\//g, '\\').toLowerCase();
+
+/**
+ * 判断某条打开命令是否指向 NeoWarp 主程序。
+ * 用户在系统“打开方式”对话框中选择“始终使用 NeoWarp”时，
+ * Windows 写入的 UserChoice ProgId 往往是 Applications\NeoWarp.exe
+ * 而不是安装器的 ProgID，需要通过打开命令识别归属。
+ */
+const isCommandForNeoWarp = (command) => {
+  if (!command) return false;
+  const normalized = normalizePathText(command);
+  const exe = normalizePathText(getAppExePath());
+  if (exe && normalized.includes(exe)) return true;
+  const baseName = path.basename(getAppExePath()).toLowerCase();
+  if (baseName && baseName !== 'electron.exe' && normalized.includes(`\\${baseName}`)) {
+    return true;
+  }
+  return false;
+};
 
 /**
  * 返回需要管理的扩展名定义。
@@ -131,22 +156,47 @@ const removeUserChoice = (ext) =>
     true
   );
 
+const getProgIdOpenCommand = (progId) =>
+  readRegString(`HKCR\\${progId}\\shell\\open\\command`, null);
+
 /**
- * 当前是否由 NeoWarp 处理该扩展名：生效 ProgID 匹配、ProgID 的打开命令
- * 仍然存在，且用户没有在系统里为它指定其他程序。
- * 检查打开命令是为了识别「扩展名默认值指向一个已被删除的 ProgID」这种
- * 残留状态（例如旧版卸载/升级后留下的 .js 关联）。
+ * 当前是否由 NeoWarp 处理该扩展名。
+ * Windows 的资源管理器优先按 UserChoice（用户在“打开方式”里选的默认程序）打开文件，
+ * 而不是按 HKCR 的默认值。UserChoice 的 ProgId 可能是 Applications\NeoWarp.exe
+ * 这类通用 ProgID，因此只要它最终指向 NeoWarp 就视为已关联；
+ * 若指向其他程序，或没有 UserChoice 时 HKCR 生效 ProgID 不是本应用，则视为未关联。
  * @param {{ext: string, progId: string}} definition
  * @returns {Promise<boolean>}
  */
 const isAssociated = async (definition) => {
+  const userChoice = await getUserChoiceProgId(definition.ext);
+  if (userChoice) {
+    const command = await getProgIdOpenCommand(userChoice);
+    if (!command) return false;
+    if (userChoice === definition.progId) return true;
+    return isCommandForNeoWarp(command);
+  }
   const effectiveProgId = await getEffectiveProgId(definition.ext);
   if (effectiveProgId !== definition.progId) return false;
-  const command = await readRegString(`HKCR\\${definition.progId}\\shell\\open\\command`, null);
+  const command = await getProgIdOpenCommand(definition.progId);
   if (!command) return false;
-  const userChoice = await getUserChoiceProgId(definition.ext);
-  if (userChoice && userChoice !== definition.progId) return false;
   return true;
+};
+
+/**
+ * UserChoice 受 Windows 写保护（删除常被拒绝且不能绕过系统哈希伪造），
+ * 删除后必须重新读取确认真的移除了。当 UserChoice 原本就指向 NeoWarp 时
+ * 保留它也能正常双击打开，不必强行删除。
+ * @returns {Promise<string|null>} 仍然残留的 UserChoice ProgId（为 null 表示已无冲突）
+ */
+const clearForeignUserChoice = async (ext) => {
+  let userChoice = await getUserChoiceProgId(ext);
+  if (!userChoice) return null;
+  const command = await getProgIdOpenCommand(userChoice);
+  if (isCommandForNeoWarp(command)) return null;
+  await removeUserChoice(ext);
+  userChoice = await getUserChoiceProgId(ext);
+  return userChoice || null;
 };
 
 /**
@@ -154,7 +204,7 @@ const isAssociated = async (definition) => {
  * @param {{ext: string, progId: string, description: string}} definition
  */
 const enableAssociation = async (definition) => {
-  const exe = process.execPath;
+  const exe = getAppExePath();
   const commandText = `Open with ${APP_NAME}`;
   const command = `"${exe}" "%1"`;
   const icon = `"${exe},0"`;
@@ -167,12 +217,9 @@ const enableAssociation = async (definition) => {
   await runReg(['add', `${progIdKey}\\shell`, '/ve', '/d', 'open', '/f']);
   await runReg(['add', `${progIdKey}\\shell\\open`, '/ve', '/d', commandText, '/f']);
   await runReg(['add', `${progIdKey}\\shell\\open\\command`, '/ve', '/d', command, '/f']);
-  // 用户曾在系统中指定过其他程序时，UserChoice 优先于 ProgID 默认值，
-  // 删除它让刚写入的关联立即生效
-  const userChoice = await getUserChoiceProgId(definition.ext);
-  if (userChoice && userChoice !== definition.progId) {
-    await removeUserChoice(definition.ext);
-  }
+  // 用户曾在系统中把默认程序指定为其他软件时，UserChoice 优先于 ProgID 默认值；
+  // 若 Windows 保护 UserChoice 导致删不掉，后面统一校验并明确提示，不再静默弹回
+  await clearForeignUserChoice(definition.ext);
 };
 
 /**
@@ -194,10 +241,14 @@ const disableAssociation = async (definition) => {
   if (effectiveProgId === definition.progId) {
     await runReg(['add', extKey, '/ve', '/d', '', '/f'], true);
   }
-  // UserChoice 指向已被删除的 ProgID 时会悬空，删除它让系统重新询问
+  // UserChoice 指向 NeoWarp 时优先清理，避免仍按 UserChoice 用 NeoWarp 打开；
+  // 只处理归属 NeoWarp 的 UserChoice（含 Applications\NeoWarp.exe），不影响其他软件
   const userChoice = await getUserChoiceProgId(definition.ext);
-  if (userChoice === definition.progId) {
-    await removeUserChoice(definition.ext);
+  if (userChoice) {
+    const command = await getProgIdOpenCommand(userChoice);
+    if (userChoice === definition.progId || isCommandForNeoWarp(command)) {
+      await removeUserChoice(definition.ext);
+    }
   }
 };
 
@@ -213,8 +264,15 @@ const getAssociations = async () => {
   })));
 };
 
+const throwStateNotAppliedError = (ext) => {
+  throw new Error(
+    translate('desktop-settings.association-locked').replace(/\{ext\}/g, `.${ext}`)
+  );
+};
+
 /**
- * 启用或禁用一个扩展名的关联。
+ * 启用或禁用一个扩展名的关联，并校验最终状态与预期一致，
+ * 避免开关被系统保护策略弹回原状而没有任何反馈。
  * @param {string} ext
  * @param {boolean} enabled
  * @returns {Promise<{ext: string, associated: boolean}[]>} 修改后的全部状态
@@ -229,11 +287,64 @@ const setAssociation = async (ext, enabled) => {
   } else {
     await disableAssociation(definition);
   }
-  return getAssociations();
+  const list = await getAssociations();
+  const current = list.find((item) => item.ext === ext);
+  if (!current || current.associated !== enabled) {
+    throwStateNotAppliedError(ext);
+  }
+  return list;
+};
+
+// 默认自动关联的工程扩展名；.js 由用户手动决定是否关联
+const AUTO_ASSOCIATED_EXTENSIONS = ['sb3', 'viewsb3', 'np1', 'npnp'];
+
+/**
+ * 启动时执行一次的默认文件关联初始化（Windows 非商店版）：
+ * 确保 .sb3/.viewsb3/.np1/.npnp 关联到 NeoWarp（兼容旧版安装器未写入
+ * viewsb3 等情况），并清理旧版安装器遗留的 .js 自动关联。
+ * 仅执行一次，之后用户手动开关（包括手动开启 .js 或关闭工程格式）都会保留。
+ */
+const applyDefaultAssociations = async () => {
+  if (!isSupported()) return;
+  // 便携版（非 PORTABLE_EXECUTABLE_FILE 的稳定安装路径）不写自动关联，避免注册表指向临时目录
+  if (process.env.PORTABLE_EXECUTABLE_DIR && !process.env.PORTABLE_EXECUTABLE_FILE) return;
+  const settings = require('./settings');
+  if (settings.fileAssociationsAutoVersion >= 1) return;
+
+  for (const ext of AUTO_ASSOCIATED_EXTENSIONS) {
+    const definition = getDefinitions().find((item) => item.ext === ext);
+    if (!definition) continue;
+    try {
+      if (!(await isAssociated(definition))) {
+        await enableAssociation(definition);
+      }
+    } catch (error) {
+      console.error(`Failed to auto-associate .${ext}:`, error.message || error);
+    }
+  }
+
+  // 清理旧版本自动写入的 .js 关联；disableAssociation 只删 NeoWarp 的
+  // “JavaScript File” ProgID 及指向它的默认值，不会破坏其他编辑器的关联
+  const jsDefinition = getDefinitions().find((item) => item.ext === 'js');
+  if (jsDefinition) {
+    try {
+      const effectiveProgId = await getEffectiveProgId('js');
+      const userChoice = await getUserChoiceProgId('js');
+      if (effectiveProgId === jsDefinition.progId || userChoice === jsDefinition.progId) {
+        await disableAssociation(jsDefinition);
+      }
+    } catch (error) {
+      console.error('Failed to clean legacy .js association:', error.message || error);
+    }
+  }
+
+  settings.fileAssociationsAutoVersion = 1;
+  await settings.save();
 };
 
 module.exports = {
   isSupported,
   getAssociations,
-  setAssociation
+  setAssociation,
+  applyDefaultAssociations
 };

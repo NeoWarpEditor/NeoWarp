@@ -34,6 +34,7 @@
     richPresence: false,
     showRecentProjects: true,
     topBarDeviceStats: false,
+    closeHomeToTray: false,
     homeLogoText: 'NeoWarp'
   };
 

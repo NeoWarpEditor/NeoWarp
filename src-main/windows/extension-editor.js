@@ -410,7 +410,7 @@ class ExtensionEditorWindow extends AbstractWindow {
       show: false,
       backgroundColor: '#252526',
       autoHideMenuBar: true,
-      icon: AbstractWindow.getIconPath(),
+      icon: AbstractWindow.getWindowIconPath(),
       title: (isZh ? 'AI 助手' : 'AI Assistant') + ' - ' + APP_NAME,
       webPreferences: {
         nodeIntegration: false,
@@ -481,7 +481,7 @@ class ExtensionEditorWindow extends AbstractWindow {
       show: false,
       backgroundColor: '#252526',
       autoHideMenuBar: true,
-      icon: AbstractWindow.getIconPath(),
+      icon: AbstractWindow.getWindowIconPath(),
       title: (isZh ? '积木预览' : 'Blocks Preview') + ' - ' + APP_NAME,
       webPreferences: {
         nodeIntegration: false,

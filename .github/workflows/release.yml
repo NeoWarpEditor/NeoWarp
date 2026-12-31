@@ -45,9 +45,9 @@ jobs:
           dist/*.AppImage
     - name: Upload artifacts to tag
       run: |
-        node scripts/upload-to-github-releases.mjs Shiyuan-318 NeoWarp "dist/*.deb"
-        node scripts/upload-to-github-releases.mjs Shiyuan-318 NeoWarp "dist/*.tar.gz"
-        node scripts/upload-to-github-releases.mjs Shiyuan-318 NeoWarp "dist/*.AppImage"
+        node scripts/upload-to-github-releases.mjs NeoWarpEditor NeoWarp "dist/*.deb"
+        node scripts/upload-to-github-releases.mjs NeoWarpEditor NeoWarp "dist/*.tar.gz"
+        node scripts/upload-to-github-releases.mjs NeoWarpEditor NeoWarp "dist/*.AppImage"
       env:
         GH_TOKEN: "${{ github.token }}"
 
@@ -103,7 +103,7 @@ jobs:
         path: dist/*.dmg
     - name: Upload artifacts to tag
       run: |
-        node scripts/upload-to-github-releases.mjs Shiyuan-318 NeoWarp "dist/*.dmg"
+        node scripts/upload-to-github-releases.mjs NeoWarpEditor NeoWarp "dist/*.dmg"
       env:
         GH_TOKEN: "${{ github.token }}"
 
@@ -197,6 +197,6 @@ jobs:
     - name: Upload signed artifacts to tag
       working-directory: D:\repo
       run: |
-        node scripts/upload-to-github-releases.mjs Shiyuan-318 NeoWarp "dist/*.exe"
+        node scripts/upload-to-github-releases.mjs NeoWarpEditor NeoWarp "dist/*.exe"
       env:
         GH_TOKEN: "${{ github.token }}"

@@ -418,11 +418,11 @@ const handleClickHandoff = () => {
 };
 
 const handleClickSourceCode = () => {
-  window.open('https://github.com/Shiyuan-318/Neowarp');
+  window.open('https://github.com/NeoWarpEditor/NeoWarp');
 };
 
 const handleClickFeedback = () => {
-  window.open('https://github.com/Shiyuan-318/Neowarp/issues');
+  window.open('https://github.com/NeoWarpEditor/NeoWarp/issues');
 };
 
 const handleDetachStage = (vm) => {
@@ -1621,6 +1621,7 @@ const AI_UNDO_TRACKED_TOOLS = [
   'addCostumeFromUrl',
   'searchAndAddCostume',
   'addBackdrop',
+  'addSvg',
   'addScript',
   'executeOperations',
   'changeCostume',
@@ -1696,6 +1697,151 @@ const waitProjectReadyForTools = (vm, timeoutMs) => new Promise(resolve => {
   };
   poll();
 });
+
+/* ── AI 工具的扩展加载容错 ────────────────────────────────────────────────
+   scratch-vm 的 vm.addSprite → installTargets 会先 await
+   extensionManager.allAsyncExtensionsLoaded()。只要有一个扩展加载挂起
+   （网络不可达，或扩展脚本没有调用 Scratch.extensions.register），
+   loadingAsyncExtensions 就永远 > 0，之后所有「新建角色」工具都会一直
+   挂在这里，主进程 30 秒后报 Tool call timeout。
+   扩展安装/开发工具自身超时后也要把挂起的计数释放掉，避免把 VM 拖死。 */
+
+/** 给扩展管理器的计数递减方法加保护：被放弃的加载晚些结束时不能再改计数 */
+const ensureExtensionManagerGuard = extensionManager => {
+  if (!extensionManager || extensionManager.__nwExtensionGuardInstalled) return;
+  extensionManager.__nwExtensionGuardInstalled = true;
+  extensionManager.__nwAbandonedExtensionLoads = extensionManager.__nwAbandonedExtensionLoads || 0;
+  const originalFinished = extensionManager._finishedLoadingExtensionScript;
+  const originalFailed = extensionManager._failedLoadingExtensionScript;
+  extensionManager._finishedLoadingExtensionScript = function () {
+    if (this.__nwAbandonedExtensionLoads > 0) {
+      this.__nwAbandonedExtensionLoads--;
+      return undefined;
+    }
+    if (typeof this.loadingAsyncExtensions === 'number' && this.loadingAsyncExtensions <= 0) return undefined;
+    return originalFinished.call(this);
+  };
+  extensionManager._failedLoadingExtensionScript = function (error) {
+    if (this.__nwAbandonedExtensionLoads > 0) {
+      this.__nwAbandonedExtensionLoads--;
+      return Promise.reject(error);
+    }
+    if (typeof this.loadingAsyncExtensions === 'number' && this.loadingAsyncExtensions <= 0) return Promise.reject(error);
+    return originalFailed.call(this, error);
+  };
+};
+
+/** 超时放弃的加载：把 loadingAsyncExtensions 退回尝试前的值，并让等待队列 settle */
+const releaseAbandonedExtensionLoads = (extensionManager, loadingBefore, pendingBefore, workerIdsBefore) => {
+  ensureExtensionManagerGuard(extensionManager);
+  const current = typeof extensionManager.loadingAsyncExtensions === 'number' ? extensionManager.loadingAsyncExtensions : 0;
+  const stuck = current - loadingBefore;
+  if (stuck <= 0) return;
+  extensionManager.__nwAbandonedExtensionLoads = (extensionManager.__nwAbandonedExtensionLoads || 0) + stuck;
+  extensionManager.loadingAsyncExtensions = loadingBefore;
+  // 还没分到 worker 的条目：摘掉并 reject，其 catch 链会消耗上面的 abandoned 计数
+  if (Array.isArray(extensionManager.pendingExtensions) && extensionManager.pendingExtensions.length > pendingBefore) {
+    const removed = extensionManager.pendingExtensions.splice(pendingBefore);
+    removed.forEach(entry => {
+      try {
+        if (entry && typeof entry.reject === 'function') entry.reject(new Error('Extension loading abandoned after timeout'));
+      } catch (e) {
+        // ignore
+      }
+    });
+  }
+  // 已分到 worker 的条目：让它们的 Promise settle；worker 晚到时的 onWorkerInit 再次调用 resolve/reject 是 no-op
+  if (extensionManager.pendingWorkers) {
+    const before = new Set(workerIdsBefore || []);
+    Object.keys(extensionManager.pendingWorkers).forEach(id => {
+      if (before.has(id)) return;
+      const info = extensionManager.pendingWorkers[id];
+      try {
+        if (info && typeof info.reject === 'function') info.reject(new Error('Extension loading abandoned after timeout'));
+      } catch (e) {
+        // ignore
+      }
+    });
+  }
+  if (extensionManager.loadingAsyncExtensions === 0 &&
+      Array.isArray(extensionManager.asyncExtensionsLoadedCallbacks) &&
+      extensionManager.asyncExtensionsLoadedCallbacks.length) {
+    const callbacks = extensionManager.asyncExtensionsLoadedCallbacks;
+    extensionManager.asyncExtensionsLoadedCallbacks = [];
+    callbacks.forEach(cb => {
+      try { cb.resolve(); } catch (e) { /* ignore */ }
+    });
+  }
+};
+
+/**
+ * 带超时的扩展加载：超时后释放挂起的加载计数并抛错，保证调用方能及时拿到
+ * 失败结果、VM 也不会因为 loadingAsyncExtensions 卡在 > 0 而拖死 vm.addSprite。
+ * @param {VM} vm
+ * @param {string} url
+ * @param {number} timeoutMs
+ * @returns {Promise<void>}
+ */
+const loadExtensionWithTimeout = async (vm, url, timeoutMs) => {
+  const extensionManager = vm && vm.extensionManager;
+  if (!extensionManager || typeof extensionManager.loadExtensionURL !== 'function') {
+    throw new Error('Extension manager not available');
+  }
+  ensureExtensionManagerGuard(extensionManager);
+  const loadingBefore = typeof extensionManager.loadingAsyncExtensions === 'number' ? extensionManager.loadingAsyncExtensions : 0;
+  const pendingBefore = Array.isArray(extensionManager.pendingExtensions) ? extensionManager.pendingExtensions.length : 0;
+  const workerIdsBefore = extensionManager.pendingWorkers ? Object.keys(extensionManager.pendingWorkers) : [];
+  let timer = null;
+  let timedOut = false;
+  const loadPromise = extensionManager.loadExtensionURL(url);
+  if (loadPromise && typeof loadPromise.catch === 'function') {
+    // 超时后底层加载才失败时不能变成 unhandled rejection
+    loadPromise.catch(() => {});
+  }
+  try {
+    await Promise.race([
+      loadPromise,
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error('Extension loading timed out after ' + Math.round(timeoutMs / 1000) + 's'));
+        }, timeoutMs);
+      })
+    ]);
+  } catch (error) {
+    if (timedOut) {
+      releaseAbandonedExtensionLoads(extensionManager, loadingBefore, pendingBefore, workerIdsBefore);
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
+/**
+ * 新建角色不走 allAsyncExtensionsLoaded 的无限等待（见上方注释）。
+ * 新角色本身没有任何扩展积木，不需要等其它扩展加载完。
+ * @param {VM} vm
+ * @param {string|object} spriteInput
+ * @returns {Promise<void>}
+ */
+const addSpriteWithoutPendingExtensionWait = async (vm, spriteInput) => {
+  const extensionManager = vm && vm.extensionManager;
+  const hasPending = extensionManager &&
+    typeof extensionManager.loadingAsyncExtensions === 'number' &&
+    extensionManager.loadingAsyncExtensions > 0 &&
+    typeof extensionManager.allAsyncExtensionsLoaded === 'function';
+  if (!hasPending) {
+    return vm.addSprite(spriteInput);
+  }
+  const original = extensionManager.allAsyncExtensionsLoaded;
+  extensionManager.allAsyncExtensionsLoaded = () => undefined;
+  try {
+    return await vm.addSprite(spriteInput);
+  } finally {
+    extensionManager.allAsyncExtensionsLoaded = original;
+  }
+};
 
 /* SOLO 舞台控制：绿旗 = 重头运行；暂停/继续 = 直接停/启 VM 的帧循环
    （scratch-vm 的 FrameLoop，stop 后所有线程原样冻结，start 后接着跑）。 */
@@ -4337,6 +4483,111 @@ function closestName(name, candidates) {
 }
 
 /**
+ * 校验并整理 AI 手写（add_svg 工具）的 SVG：解析 XML、补齐 xmlns/width/height/viewBox、
+ * 去掉脚本与事件属性，并按 viewBox 中心算出造型/背景的旋转中心。
+ * @param {*} rawSvg AI 传入的 SVG 字符串
+ * @returns {{ok: boolean, error?: string, svg?: string, width?: number, height?: number, centerX?: number, centerY?: number}}
+ */
+function prepareSvgArtwork(rawSvg) {
+  if (typeof rawSvg !== 'string') {
+    return { ok: false, error: 'svg must be a string of complete SVG markup.' };
+  }
+  let svgText = rawSvg.replace(/^\uFEFF/, '').trim();
+  if (!svgText) {
+    return { ok: false, error: 'svg is empty. Provide complete SVG markup, e.g. <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">...</svg>.' };
+  }
+  // 容忍模型把 SVG 包在 markdown 代码块里
+  const fenced = svgText.match(/^```(?:svg|xml)?\s*([\s\S]*?)\s*```$/i);
+  if (fenced) svgText = fenced[1].trim();
+  svgText = svgText.replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '').trim();
+  if (!/^<svg[\s>]/i.test(svgText)) {
+    return { ok: false, error: 'svg must be complete SVG markup starting with <svg ...> with no extra text before or after it.' };
+  }
+  // 先补 xmlns 再解析：否则解析出的子元素没有 SVG 命名空间，序列化时可能被改写
+  if (!/^<svg[^>]*\sxmlns\s*=/i.test(svgText)) {
+    svgText = svgText.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+  } catch (e) {
+    return { ok: false, error: 'svg could not be parsed as XML: ' + ((e && e.message) || String(e)) };
+  }
+  const root = doc.documentElement;
+  const parserError = doc.getElementsByTagName('parsererror')[0] ||
+    (root && String(root.localName).toLowerCase() === 'parsererror' ? root : null);
+  if (parserError || !root || String(root.localName).toLowerCase() !== 'svg') {
+    const detail = parserError ? String(parserError.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    return { ok: false, error: 'svg is not valid XML/SVG markup' + (detail ? ': ' + detail : '. Check that all tags are closed and quotes are balanced.') };
+  }
+  if (!root.getAttribute('xmlns')) root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+
+  const toNumbers = value => String(value).trim().split(/[\s,]+/).map(Number);
+  let viewBox = null;
+  const rawViewBox = root.getAttribute('viewBox');
+  if (rawViewBox) {
+    const nums = toNumbers(rawViewBox);
+    if (nums.length !== 4 || nums.some(n => !isFinite(n)) || nums[2] <= 0 || nums[3] <= 0) {
+      return { ok: false, error: 'svg has an invalid viewBox="' + rawViewBox + '". Use four numbers "minX minY width height" with positive width and height, e.g. viewBox="0 0 100 100".' };
+    }
+    viewBox = { minX: nums[0], minY: nums[1], width: nums[2], height: nums[3] };
+  } else {
+    const parseLength = value => {
+      if (value == null) return null;
+      const match = String(value).trim().match(/^(-?\d*\.?\d+)(?:px)?$/i);
+      if (!match) return null;
+      const n = Number(match[1]);
+      return isFinite(n) && n > 0 ? n : null;
+    };
+    const width = parseLength(root.getAttribute('width'));
+    const height = parseLength(root.getAttribute('height'));
+    if (!width || !height) {
+      return { ok: false, error: 'svg needs a viewBox (recommended, e.g. viewBox="0 0 100 100", or viewBox="0 0 480 360" for a backdrop), or numeric width and height attributes.' };
+    }
+    viewBox = { minX: 0, minY: 0, width, height };
+    root.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+  }
+  root.setAttribute('width', String(viewBox.width));
+  root.setAttribute('height', String(viewBox.height));
+
+  // 去掉脚本、事件处理器和 javascript: 链接
+  const scripts = Array.prototype.slice.call(root.getElementsByTagName('script'));
+  scripts.forEach(el => {
+    if (el.parentNode) el.parentNode.removeChild(el);
+  });
+  const elements = [root].concat(Array.prototype.slice.call(root.getElementsByTagName('*')));
+  elements.forEach(el => {
+    const attrs = Array.prototype.slice.call(el.attributes || []);
+    attrs.forEach(attr => {
+      const attrName = String(attr.name || '').toLowerCase();
+      const attrValue = String(attr.value || '');
+      if (attrName.indexOf('on') === 0 ||
+          ((attrName === 'href' || attrName === 'xlink:href') && /^\s*javascript:/i.test(attrValue))) {
+        el.removeAttributeNode(attr);
+      }
+    });
+  });
+
+  let svg;
+  try {
+    svg = new XMLSerializer().serializeToString(doc);
+  } catch (e) {
+    svg = svgText;
+  }
+  if (!/^<svg[\s>]/i.test(svg.trim())) {
+    return { ok: false, error: 'svg could not be serialized as an <svg> document.' };
+  }
+  return {
+    ok: true,
+    svg: svg,
+    width: viewBox.width,
+    height: viewBox.height,
+    centerX: viewBox.minX + viewBox.width / 2,
+    centerY: viewBox.minY + viewBox.height / 2
+  };
+}
+
+/**
  * 在作用域内查找变量或列表：先找目标自己的，再回退到舞台，与 Scratch 一致。
  * @param {string} type '' 表示普通变量，'list' 表示列表
  * @returns {{variable: ?object, owner: ?object, scope: string, error: ?string}}
@@ -5732,7 +5983,7 @@ const DesktopHOC = function (WrappedComponent) {
               if (asNewSprite || !targetId) {
                 // 新建角色：spriteUpload 会把图片作为造型生成一个精灵 JSON
                 spriteUpload(bytes.buffer, 'image/png', name || 'Sprite', vm, (spriteJSON) => {
-                  Promise.resolve(vm.addSprite(spriteJSON)).then(() => finish(true)).catch(onError);
+                  addSpriteWithoutPendingExtensionWait(vm, spriteJSON).then(() => finish(true)).catch(onError);
                 }, onError);
               } else {
                 // 追加到已有角色的造型列表
@@ -5879,13 +6130,9 @@ const DesktopHOC = function (WrappedComponent) {
               };
               const prevExtKeys = new Set(vm.extensionManager._loadedExtensions.keys());
               try {
-                // 注册回调迟迟不来会一直挂着，加超时避免扩展编辑器侧白等
-                await Promise.race([
-                  vm.extensionManager.loadExtensionURL(dataUrl),
-                  new Promise((_, rej) => {
-                    setTimeout(() => rej(new Error('Extension registration timed out after 20s')), 20000);
-                  })
-                ]);
+                // 注册回调迟迟不来会一直挂着，加超时避免扩展编辑器侧白等；
+                // 超时后同时释放挂起的加载计数，否则后续 vm.addSprite 会一直等待
+                await loadExtensionWithTimeout(vm, dataUrl, 20000);
               } finally {
                 secMgr.getSandboxMode = prevGetSandboxMode;
               }
@@ -6030,7 +6277,7 @@ const DesktopHOC = function (WrappedComponent) {
             vm.deleteSprite(data.targetId);
           }
           const spriteData = typeof data.spriteJSON === 'string' ? data.spriteJSON : JSON.stringify(data.spriteJSON);
-          await vm.addSprite(spriteData);
+          await addSpriteWithoutPendingExtensionWait(vm, spriteData);
         } catch (e) {
           console.error('Failed to apply sprite:', e);
         }
@@ -6707,7 +6954,7 @@ const DesktopHOC = function (WrappedComponent) {
                 } catch (multiCostumeErr) {
                   // Multi-costume loading failed, continue with single costume
                 }
-                await vm.addSprite(spriteObj);
+                await addSpriteWithoutPendingExtensionWait(vm, spriteObj);
                 const newTarget = vm.runtime.targets[vm.runtime.targets.length - 1];
                 // Scratch 遇到重名会自动加序号，库里的匹配名也可能与请求名不同；
                 // 回报实际落地的名字，否则模型下一步会按错名字去找这个角色。
@@ -6730,7 +6977,7 @@ const DesktopHOC = function (WrappedComponent) {
                 const asset = storage.builtinHelper.get(assetId);
                 const costume = { assetId: assetId, name: 'costume1', md5ext: assetId + '.svg', dataFormat: 'svg', rotationCenterX: 50, rotationCenterY: 50, bitmapResolution: 1, asset: asset };
                 const spriteObj = { isStage: false, name: blankName, variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, layerOrder: vm.runtime.targets.length, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around' };
-                await vm.addSprite(spriteObj);
+                await addSpriteWithoutPendingExtensionWait(vm, spriteObj);
                 const newTarget = vm.runtime.targets[vm.runtime.targets.length - 1];
                 result = { success: true, data: { name: blankName, id: newTarget ? newTarget.id : null, source: 'blank' } };
                 } catch (blankErr) { result = { success: false, error: 'Failed to add blank sprite: ' + (blankErr.message || String(blankErr)) }; }
@@ -6819,7 +7066,7 @@ const DesktopHOC = function (WrappedComponent) {
                   layerOrder: vm.runtime.targets.length, visible: true, x: 0, y: 0, size: 100, direction: 90,
                   draggable: false, rotationStyle: 'all around'
                 };
-                await vm.addSprite(spriteObj);
+                await addSpriteWithoutPendingExtensionWait(vm, spriteObj);
                 const newTarget = vm.runtime.targets[vm.runtime.targets.length - 1];
                 result = { success: true, data: { name: match.name, id: newTarget ? newTarget.id : null } };
               } catch (e2) { result = { success: false, error: 'Failed to add sprite from library: ' + (e2.message || String(e2)) }; }
@@ -6917,6 +7164,117 @@ const DesktopHOC = function (WrappedComponent) {
                 await vm.addBackdrop(costume.md5ext, costume);
                 result = { success: true, data: { name: backdropName } };
               } catch (e2) { result = { success: false, error: 'Failed to add backdrop: ' + (e2.message || String(e2)) }; }
+              break;
+            }
+            case 'addSvg': {
+              try {
+                const payload = params || {};
+                const requestedKind = String(payload.as || payload.kind || payload.type || '').trim().toLowerCase();
+                const kind = (requestedKind === 'backdrop' || requestedKind === 'background' || requestedKind === 'bg' || requestedKind === 'stage') ? 'backdrop'
+                  : (requestedKind === 'costume' || requestedKind === 'sprite') ? 'costume'
+                    : '';
+                if (!kind) {
+                  result = { success: false, error: 'Pass as:"costume" (with sprite_name) to add the SVG as a costume, or as:"backdrop" to add it as a Stage backdrop.' };
+                  break;
+                }
+                const prepared = prepareSvgArtwork(payload.svg);
+                if (!prepared.ok) {
+                  result = { success: false, error: prepared.error };
+                  break;
+                }
+                const storage = vm.runtime.storage;
+                if (!storage || !storage.builtinHelper) {
+                  result = { success: false, error: 'Project storage is not available' };
+                  break;
+                }
+                const assetId = storage.builtinHelper._store(
+                  storage.AssetType.ImageVector, storage.DataFormat.SVG,
+                  new TextEncoder().encode(prepared.svg), null
+                );
+                const asset = storage.builtinHelper.get(assetId);
+                const md5ext = assetId + '.svg';
+                const defaultName = kind === 'backdrop' ? 'backdrop' : 'costume';
+                const requestedName = String(payload.name || payload.costumeName || payload.backdropName || '').trim() || defaultName;
+                const costume = {
+                  name: requestedName,
+                  assetId: assetId,
+                  md5: md5ext,
+                  md5ext: md5ext,
+                  dataFormat: 'svg',
+                  rotationCenterX: prepared.centerX,
+                  rotationCenterY: prepared.centerY,
+                  bitmapResolution: 1,
+                  asset: asset
+                };
+                const brokenError = 'Scratch could not render this SVG. Use only basic shapes, paths, groups/transforms, gradients and text, and avoid filters, masks, foreignObject, external images/fonts and href URLs.';
+                if (kind === 'backdrop') {
+                  const stage = vm.runtime.getTargetForStage();
+                  if (!stage) { result = { success: false, error: 'Stage not found' }; break; }
+                  const prevCostume = stage.currentCostume;
+                  await vm.addBackdrop(md5ext, costume);
+                  if (costume.broken) {
+                    const idx = stage.getCostumes().indexOf(costume);
+                    if (idx >= 0) stage.deleteCostume(idx);
+                    if (stage.getCostumes().length) {
+                      stage.setCostume(Math.min(prevCostume, stage.getCostumes().length - 1));
+                    }
+                    vm.runtime.emitProjectChanged();
+                    result = { success: false, error: brokenError };
+                    break;
+                  }
+                  result = { success: true, data: {
+                    as: 'backdrop',
+                    name: costume.name,
+                    backdropName: costume.name,
+                    requestedName: requestedName,
+                    width: prepared.width,
+                    height: prepared.height,
+                    format: 'svg'
+                  } };
+                  break;
+                }
+                const spriteName = String(payload.spriteName || payload.sprite_name || payload.targetName || '').trim();
+                if (!spriteName) {
+                  result = { success: false, error: 'sprite_name is required when as is "costume". Pass the name of the sprite that should receive the costume.' };
+                  break;
+                }
+                const target = vm.runtime.targets.find(t => !t.isStage && t.getName() === spriteName) ||
+                  vm.runtime.targets.find(t => t.getName() === spriteName);
+                if (!target) {
+                  const names = vm.runtime.targets.filter(t => !t.isStage && t.isOriginal).map(t => t.getName());
+                  const hint = closestName(spriteName, names);
+                  result = { success: false, error: 'Sprite "' + spriteName + '" not found.' +
+                    (hint ? ' Did you mean "' + hint + '"?' : '') +
+                    ' Available: ' + (names.length ? names.join(', ') : '(none)') };
+                  break;
+                }
+                if (target.isStage) {
+                  result = { success: false, error: 'The Stage cannot receive a costume. Use as:"backdrop" to add an image to the Stage.' };
+                  break;
+                }
+                const prevCostume = target.currentCostume;
+                await vm.addCostume(md5ext, costume, target.id);
+                if (costume.broken) {
+                  const idx = target.getCostumes().indexOf(costume);
+                  if (idx >= 0) target.deleteCostume(idx);
+                  if (target.getCostumes().length) {
+                    target.setCostume(Math.min(prevCostume, target.getCostumes().length - 1));
+                  }
+                  vm.runtime.emitProjectChanged();
+                  result = { success: false, error: brokenError };
+                  break;
+                }
+                result = { success: true, data: {
+                  as: 'costume',
+                  name: costume.name,
+                  costumeName: costume.name,
+                  requestedName: requestedName,
+                  spriteName: target.getName(),
+                  width: prepared.width,
+                  height: prepared.height,
+                  format: 'svg'
+                } };
+              } catch (e2) { result = { success: false, error: 'Failed to add SVG: ' + (e2.message || String(e2)) }; }
               break;
             }
             case 'addScript': {
@@ -8266,13 +8624,9 @@ const DesktopHOC = function (WrappedComponent) {
                 window.addEventListener('error', onLoadError);
                 try {
                   // loadExtensionURL 在注册回调迟迟不来时会一直挂着，加超时避免
-                  // 阻塞整条工具调用链（主进程侧 30s 后会判定 Tool call timeout）。
-                  await Promise.race([
-                    vm.extensionManager.loadExtensionURL(dataUrl),
-                    new Promise(function(_, rej) {
-                      setTimeout(function() { rej(new Error('Extension registration timed out after 20s')); }, 20000);
-                    })
-                  ]);
+                  // 阻塞整条工具调用链（主进程侧 30s 后会判定 Tool call timeout）；
+                  // 超时还会释放挂起的加载计数，避免把后续 vm.addSprite 一起拖死。
+                  await loadExtensionWithTimeout(vm, dataUrl, 20000);
                   try {
                     loadedIds = Array.from(vm.extensionManager._loadedExtensions.keys());
                   } catch (idErr) { void idErr; }
@@ -8381,7 +8735,10 @@ const DesktopHOC = function (WrappedComponent) {
                     // 2) dist-extensions 本地镜像（tw-extensions:// 协议，官方扩展站的离线副本）。
                     //    取到文本后包成 data: URL 按 unsandboxed 加载（与 develop_extension 同机制）。
                     var tryLoadFromMirror = async function(fileName) {
-                      var mirrorResp = await fetch('tw-extensions://' + fileName);
+                      // tw-extensions 是 standard 协议：必须写成 tw-extensions://./<文件>，
+                      // 直接拼主机名会请求到画廊首页 HTML，脚本语法错误后永远等不到 register
+                      var mirrorUrl = 'tw-extensions://./' + String(fileName).split('/').map(encodeURIComponent).join('/');
+                      var mirrorResp = await fetch(mirrorUrl);
                       if (!mirrorResp.ok) throw new Error('mirror fetch failed: HTTP ' + mirrorResp.status);
                       var mirrorText = await mirrorResp.text();
                       if (!mirrorText || mirrorText.trim().length < 10) throw new Error('mirror file is empty');
@@ -8393,10 +8750,7 @@ const DesktopHOC = function (WrappedComponent) {
                         return prevGetSandboxMode2.call(secMgr2, url);
                       };
                       try {
-                        await Promise.race([
-                          vm.extensionManager.loadExtensionURL(mirrorDataUrl),
-                          new Promise(function(_, rej) { setTimeout(function() { rej(new Error('Extension registration timed out after 20s')); }, 20000); })
-                        ]);
+                        await loadExtensionWithTimeout(vm, mirrorDataUrl, 10000);
                       } finally {
                         secMgr2.getSandboxMode = prevGetSandboxMode2;
                       }
@@ -8407,17 +8761,14 @@ const DesktopHOC = function (WrappedComponent) {
                     if (mirrorFile) {
                       try {
                         await tryLoadFromMirror(mirrorFile);
-                        loadedVia = 'local mirror (tw-extensions://' + mirrorFile + ')';
+                        loadedVia = 'local mirror (tw-extensions://./' + mirrorFile + ')';
                       } catch (mirrorErr) {
                         // 3) 网络兜底：官方 URL 或模型给的自定义 URL
                         installLoadErrors.length = 0;
                         if (!resolvedUrl.startsWith('http') && !resolvedUrl.startsWith('data:')) {
                           throw new Error('Invalid URL. Provide a full URL or a known extension ID. (' + (mirrorErr.message || String(mirrorErr)) + ')');
                         }
-                        await Promise.race([
-                          vm.extensionManager.loadExtensionURL(resolvedUrl),
-                          new Promise(function(_, rej) { setTimeout(function() { rej(new Error('Extension loading timed out after 20s')); }, 20000); })
-                        ]);
+                        await loadExtensionWithTimeout(vm, resolvedUrl, 10000);
                         loadedVia = resolvedUrl;
                       }
                     } else {
@@ -8425,10 +8776,7 @@ const DesktopHOC = function (WrappedComponent) {
                         result = { success: false, error: 'Invalid URL. Provide a full URL or known extension ID.' };
                         break;
                       }
-                      await Promise.race([
-                        vm.extensionManager.loadExtensionURL(resolvedUrl),
-                        new Promise(function(_, rej) { setTimeout(function() { rej(new Error('Extension loading timed out after 20s')); }, 20000); })
-                      ]);
+                      await loadExtensionWithTimeout(vm, resolvedUrl, 10000);
                       loadedVia = resolvedUrl;
                     }
                   }
@@ -8794,7 +9142,7 @@ const DesktopHOC = function (WrappedComponent) {
                   layerOrder: vm.runtime.targets.length, visible: true, x: 0, y: 0, size: 100, direction: 90,
                   draggable: false, rotationStyle: 'all around'
                 };
-                await vm.addSprite(spriteObj);
+                await addSpriteWithoutPendingExtensionWait(vm, spriteObj);
                 const newTarget = vm.runtime.targets[vm.runtime.targets.length - 1];
                 result = { success: true, data: { name: spriteName, id: newTarget ? newTarget.id : null, format: dataFormat } };
               } catch (e) { result = { success: false, error: 'Failed to add sprite from URL: ' + e.message }; }

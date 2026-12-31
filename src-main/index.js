@@ -351,5 +351,12 @@ app.whenReady().then(() => {
         // network that blocks turbowarp.org, etc.
         console.error('Error checking for updates:', error);
       });
+
+    // 默认文件关联初始化（仅执行一次，不阻塞启动）：
+    // 自动关联 sb3/viewsb3/np1/npnp，清理旧版遗留的 .js 自动关联
+    require('./file-associations').applyDefaultAssociations()
+      .catch((error) => {
+        console.error('Failed to apply default file associations:', error);
+      });
   });
 });

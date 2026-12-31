@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="Logo.png" width="140" alt="NeoWarp Logo"/>
+<img src="art/icon.png" width="140" alt="NeoWarp Logo"/>
 
 # NeoWarp
 
@@ -179,7 +179,7 @@
 
 ## 下载与安装
 
-请前往项目的 [Releases](https://github.com/Shiyuan-318/NeoWarp/releases) 页面下载与系统匹配的安装包：
+请前往项目的 [Releases](https://github.com/NeoWarpEditor/NeoWarp/releases) 页面下载与系统匹配的安装包：
 
 | 平台 | 安装包 |
 | --- | --- |
@@ -203,7 +203,7 @@ NeoWarp 的移动端客户端：
 ## 从源码构建
 
 ```bash
-git clone --recursive https://github.com/Shiyuan-318/NeoWarp.git
+git clone --recursive https://github.com/NeoWarpEditor/NeoWarp.git
 cd NeoWarp
 npm install              # 安装依赖（自动执行 patch-package 应用补丁）
 npm run fetch            # 下载素材库、打包器与扩展资源
@@ -261,7 +261,7 @@ AI 助手工具链脚本：
 ## 联系
 
 - 作者：Shiyuan
-- GitHub：[Shiyuan-318/NeoWarp](https://github.com/Shiyuan-318/NeoWarp)
+- GitHub：[NeoWarpEditor/NeoWarp](https://github.com/NeoWarpEditor/NeoWarp)
 - 网站：[np.sy1.top](https://np.sy1.top)
 - QQ 交流群：**517453896**
 
@@ -269,10 +269,10 @@ AI 助手工具链脚本：
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=shiyuan-318%2Fneowarp&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=NeoWarpEditor%2FNeoWarp&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=shiyuan-318/neowarp&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=shiyuan-318/neowarp&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=shiyuan-318/neowarp&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=NeoWarpEditor/NeoWarp&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=NeoWarpEditor/NeoWarp&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=NeoWarpEditor/NeoWarp&type=date&legend=top-left" />
  </picture>
 </a>

@@ -1,5 +1,5 @@
 diff --git a/node_modules/scratch-vm/src/engine/tw-platform.js b/node_modules/scratch-vm/src/engine/tw-platform.js
-index ee6a2e2..4c1e30b 100644
+index ee6a2e2..26f1e34 100644
 --- a/node_modules/scratch-vm/src/engine/tw-platform.js
 +++ b/node_modules/scratch-vm/src/engine/tw-platform.js
 @@ -2,6 +2,6 @@
@@ -9,7 +9,7 @@ index ee6a2e2..4c1e30b 100644
 -    name: 'TurboWarp',
 -    url: 'https://turbowarp.org/'
 +    name: 'NeoWarp',
-+    url: 'https://github.com/Shiyuan-318/Neowarp'
++    url: 'https://github.com/NeoWarpEditor/NeoWarp'
  };
 diff --git a/node_modules/scratch-vm/src/extension-support/extension-manager.js b/node_modules/scratch-vm/src/extension-support/extension-manager.js
 index 5268ad9..0640ebf 100644
@@ -61,11 +61,42 @@ index c93203e..a6eee74 100644
          return callback(null, source);
      });
  };
+diff --git a/node_modules/scratch-vm/src/extension-support/tw-unsandboxed-extension-runner.js b/node_modules/scratch-vm/src/extension-support/tw-unsandboxed-extension-runner.js
+index 0c0ba4d..42f582c 100644
+--- a/node_modules/scratch-vm/src/extension-support/tw-unsandboxed-extension-runner.js
++++ b/node_modules/scratch-vm/src/extension-support/tw-unsandboxed-extension-runner.js
+@@ -183,12 +183,25 @@ const teardownUnsandboxedExtensionAPI = () => {
+  * @returns {Promise<object[]>} Resolves with a list of extension objects if the extension was loaded successfully.
+  */
+ const loadUnsandboxedExtension = (extensionURL, vm) => new Promise((resolve, reject) => {
+-    setupUnsandboxedExtensionAPI(vm).then(resolve);
++    let registered = false;
++    setupUnsandboxedExtensionAPI(vm).then(objects => {
++        registered = true;
++        resolve(objects);
++    });
+ 
+     const script = document.createElement('script');
+     script.onerror = () => {
+         reject(new Error(`Error in unsandboxed script ${extensionURL}. Check the console for more information.`));
+     };
++    // NeoWarp: 脚本执行完仍未调用 Scratch.extensions.register（语法/运行时错误、
++    // 或脚本不是扩展代码）时直接 reject。否则这个 Promise 永远不 settle，
++    // limiter 名额被永久占用、extensionManager.loadingAsyncExtensions 一直 > 0，
++    // 后续 vm.addSprite 会卡在 allAsyncExtensionsLoaded() 上直到工具超时。
++    script.onload = () => {
++        if (!registered) {
++            reject(new Error(`Error in unsandboxed script ${extensionURL}: Scratch.extensions.register was not called.`));
++        }
++    };
+     script.src = extensionURL;
+     document.body.appendChild(script);
+ }).then(objects => {
 diff --git a/node_modules/scratch-vm/src/virtual-machine.js b/node_modules/scratch-vm/src/virtual-machine.js
-index 2cc5d26..b894db0 100644
+index 285fac4..6f226be 100644
 --- a/node_modules/scratch-vm/src/virtual-machine.js
 +++ b/node_modules/scratch-vm/src/virtual-machine.js
-@@ -604,6 +604,49 @@ class VirtualMachine extends EventEmitter {
+@@ -606,6 +606,49 @@ class VirtualMachine extends EventEmitter {
          });
      }
  

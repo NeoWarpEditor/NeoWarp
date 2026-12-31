@@ -470,27 +470,11 @@ class EditorWindow extends ProjectRunningWindow {
     });
     this.window.setTitle(APP_NAME);
 
-    // Clean up collaboration when editor closes
+    // Clean up child windows when editor closes: AI assistant, todo list,
+    // project analysis, task manager, mobile preview, detached stage,
+    // collaboration, packager, handoff, etc.
     this.window.on('closed', () => {
-      const collabWindows = AbstractWindow.getWindowsByClass(CollaborationWindow);
-      for (const cw of collabWindows) {
-        // 只清理挂在本编辑器上的协作会话；
-        // 主页「加入协作」的独立表单窗口（尚无编辑器）不受其他编辑器关闭影响
-        if (cw.editorWindow !== this) {
-          continue;
-        }
-        cw.forceClose = true;
-        if (cw.server) {
-          cw.server.end().then(() => { cw.server = null; });
-        }
-        if (cw.ws) {
-          try { cw.ws.close(); } catch (e) {}
-          cw.ws = null;
-        }
-        if (cw.window && !cw.window.isDestroyed()) {
-          cw.window.destroy();
-        }
-      }
+      AbstractWindow.closeWindowsForEditor(this);
     });
 
     this.window.on('focus', () => {
@@ -614,6 +598,7 @@ class EditorWindow extends ProjectRunningWindow {
         const DesktopSettingsWindow = require('./desktop-settings');
         DesktopSettingsWindow.reloadAll();
         const HomeWindow = require('./home');
+        HomeWindow.refreshTrayMenu();
         for (const win of AbstractWindow.getWindowsByClass(HomeWindow)) {
           if (!win.window.isDestroyed()) {
             win.reload();

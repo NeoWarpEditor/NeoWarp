@@ -112,6 +112,47 @@ class AbstractWindow {
   }
 
   /**
+   * 关闭挂在指定编辑器上的所有子窗口（AI、待办清单、项目分析、任务管理器、
+   * 手机预览、分离舞台、协作、打包器、接续等，凡 editorWindow === editorWindow）。
+   * 强制 destroy：协作窗口的 close 事件会被拦截为隐藏，AI 生成中还会用
+   * beforeunload 拦截卸载，而所属编辑器已经关闭，不应该再弹出确认框。
+   * @param {AbstractWindow} editorWindow
+   */
+  static closeWindowsForEditor (editorWindow) {
+    for (const win of AbstractWindow.getAllWindows()) {
+      if (win === editorWindow || win.editorWindow !== editorWindow) {
+        continue;
+      }
+      if (!win.shouldCloseWithEditor()) {
+        continue;
+      }
+      win.forceDestroy();
+    }
+  }
+
+  /**
+   * 关联的编辑器关闭时是否随之一并关闭。SOLO 等反向持有隐藏编辑器的窗口
+   * 覆写为 false，避免后台宿主关闭时把 SOLO 主窗口一起关掉。
+   * @returns {boolean}
+   */
+  shouldCloseWithEditor () {
+    return true;
+  }
+
+  /**
+   * 无视 close 拦截与 beforeunload 强制关闭窗口，仍会触发 closed 清理。
+   */
+  forceDestroy () {
+    if (!this.window || this.window.isDestroyed()) {
+      return;
+    }
+    if (typeof this.forceClose !== 'undefined') {
+      this.forceClose = true;
+    }
+    this.window.destroy();
+  }
+
+  /**
    * @template T
    * @param {{new(): T}} cls
    * @returns {T}
@@ -165,7 +206,7 @@ class AbstractWindow {
   }
 
   /**
-   * 应用窗口图标路径（Windows/Linux 用；macOS 由 app bundle 处理）。
+   * 应用图标路径（托盘等用；Windows/Linux 用；macOS 由 app bundle 处理）。
    * 打包后取 resources/icon.png，开发模式取 art/icon.png。
    * @returns {string|undefined}
    */
@@ -182,6 +223,26 @@ class AbstractWindow {
       return devIconPath;
     }
     return undefined;
+  }
+
+  /**
+   * 原生窗口标题栏左上角图标路径：图案四周额外留白，16px 缩放下比应用图标更小。
+   * 未找到标题栏专用图标时退回普通应用图标。
+   * @returns {string|undefined}
+   */
+  static getWindowIconPath () {
+    if (process.platform === 'darwin') {
+      return undefined;
+    }
+    const prodIconPath = path.resolve(__dirname, '../../../icon-titlebar.png');
+    const devIconPath = path.resolve(__dirname, '../../art/icon-titlebar.png');
+    if (fs.existsSync(prodIconPath)) {
+      return prodIconPath;
+    }
+    if (fs.existsSync(devIconPath)) {
+      return devIconPath;
+    }
+    return AbstractWindow.getIconPath();
   }
 
   getWindowOptions () {
@@ -210,7 +271,7 @@ class AbstractWindow {
     options.backgroundColor = this.getBackgroundColor();
 
     // Set window icon for Windows and Linux (macOS handles it via app bundle)
-    const iconPath = AbstractWindow.getIconPath();
+    const iconPath = AbstractWindow.getWindowIconPath();
     if (iconPath) {
       options.icon = iconPath;
     }

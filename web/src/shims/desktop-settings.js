@@ -59,6 +59,9 @@
       codeAreaBackgroundImage: util.readLocal('neowarp:codeBg', null),
       stageAreaBackgroundImage: util.readLocal('neowarp:stageBg', null),
       topBarDeviceStats: stored.topBarDeviceStats,
+      // 网页版没有系统托盘，隐藏「关闭主页时最小化到托盘」开关
+      closeHomeToTray: false,
+      closeHomeToTraySupported: false,
       homeLogo: branding.homeLogo,
       homeLogoText: branding.homeLogoText,
       homeBackground: branding.homeBackground,
@@ -78,7 +81,7 @@
   }
 
   function checkUpdatesViaGitHub () {
-    var url = 'https://api.github.com/repos/Shiyuan-318/NeoWarp/releases/latest';
+    var url = 'https://api.github.com/repos/NeoWarpEditor/NeoWarp/releases/latest';
     return fetch(url, { headers: { Accept: 'application/vnd.github+json' } })
       .then(function (response) {
         if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -90,7 +93,7 @@
           error: null,
           hasUpdate: compareVersions(latest, VERSION) > 0,
           latestVersion: latest,
-          releaseUrl: release.html_url || 'https://github.com/Shiyuan-318/NeoWarp/releases/latest'
+          releaseUrl: release.html_url || 'https://github.com/NeoWarpEditor/NeoWarp/releases/latest'
         };
       });
   }
@@ -169,6 +172,7 @@
       return Promise.resolve(null);
     },
     setShowRecentProjects: function (value) { storage.setSetting('showRecentProjects', value); return Promise.resolve(null); },
+    setCloseHomeToTray: function () { return Promise.resolve(null); },
 
     openUserData: function () {
       util.toast('网页版数据保存在浏览器本地存储中');

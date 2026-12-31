@@ -10,14 +10,15 @@ const builder = new Builder(mode);
 const build = await builder.build();
 console.log(`Built extensions (mode: ${mode})`);
 
-// patch-package cannot carry binary content, so the new loader logo is excluded
-// from patches/scratch-gui+3.2.37.patch and restored here instead.
-// Logo.png at the repo root is byte-identical to the patched loader logo.
+// Always restore the loader logo from art/icon.png so stale copies in node_modules
+// or older binary patch contents never win over the current brand icon.
+const iconPngPath = pathUtil.join(import.meta.dirname, '../art/icon.png');
 const loaderLogoPath = pathUtil.join(import.meta.dirname, '../node_modules/scratch-gui/src/components/loader/logo.png');
-if (!fs.existsSync(loaderLogoPath)) {
-  fs.copyFileSync(pathUtil.join(import.meta.dirname, '../Logo.png'), loaderLogoPath);
-  console.log('Restored node_modules/scratch-gui/src/components/loader/logo.png from Logo.png');
+if (fs.existsSync(iconPngPath) && fs.existsSync(pathUtil.dirname(loaderLogoPath))) {
+  fs.copyFileSync(iconPngPath, loaderLogoPath);
+  console.log('Synced node_modules/scratch-gui/src/components/loader/logo.png from art/icon.png');
 }
+const faviconIcoPath = pathUtil.join(import.meta.dirname, '../docs/favicon.ico');
 
 const outputDirectory = pathUtil.join(import.meta.dirname, '../dist-extensions/');
 fs.rmSync(outputDirectory, {
@@ -28,8 +29,10 @@ fs.rmSync(outputDirectory, {
 const brotliCompress = promisify(zlib.brotliCompress);
 
 const exportFile = async (relativePath, file) => {
-  // This part is unfortunately still synchronous
-  const contents = await file.read();
+  // Replace the upstream TurboWarp favicon served on the extension origin with NeoWarp's.
+  const contents = relativePath === 'favicon.ico' && fs.existsSync(faviconIcoPath)
+    ? await fsPromises.readFile(faviconIcoPath)
+    : await file.read();
   console.log(`Generated ${relativePath}`);
 
   const compressed = await brotliCompress(contents);

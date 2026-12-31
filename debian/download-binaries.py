@@ -110,7 +110,7 @@ if __name__ == '__main__':
 
     download_releases(
         package_name='neowarp',
-        username='Shiyuan-318',
+        username='NeoWarpEditor',
         repository='NeoWarp',
         component='main',
         repository_root=repository_root

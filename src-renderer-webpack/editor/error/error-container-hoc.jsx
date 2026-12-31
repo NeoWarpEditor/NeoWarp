@@ -36,7 +36,7 @@ const ErrorContainerHOC = function (WrappedComponent) {
             <h1>{'Desktop React Error'}</h1>
             <p>
               {'If you can see this page, please '}
-              <a href="https://github.com/Shiyuan-318/NeoWarp/issues" target="_blank" rel="noreferrer">{'open a GitHub issue'}</a>
+              <a href="https://github.com/NeoWarpEditor/NeoWarp/issues" target="_blank" rel="noreferrer">{'open a GitHub issue'}</a>
               {' or '}
               <a href="mailto:contact@turbowarp.org" target="_blank" rel="noreferrer">{'email us'}</a>
               {' with all the information below.'}

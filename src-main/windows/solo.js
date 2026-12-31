@@ -1011,6 +1011,15 @@ class SoloWindow extends AIAssistantWindow {
     }
   }
 
+  /**
+   * SOLO 主窗口持有后台隐藏编辑器，而不是编辑器的子窗口：
+   * 隐藏编辑器关闭（换工程、进程崩溃等）时不能反过来关闭 SOLO。
+   * @returns {boolean}
+   */
+  shouldCloseWithEditor () {
+    return false;
+  }
+
   disposeEditor () {
     if (this.editorWindow && !this.editorWindow.window.isDestroyed()) {
       // destroy 绕过 will-prevent-unload 的未保存确认：

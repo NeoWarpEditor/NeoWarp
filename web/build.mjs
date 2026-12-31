@@ -174,6 +174,7 @@ for (const vendor of fs.readdirSync(vendorDir)) {
  */
 const HOME_HEAD = [
   '<link rel="manifest" href="manifest.webmanifest">',
+  '<link rel="icon" type="image/png" href="favicon.png">',
   '<meta name="theme-color" content="#ff4c4c">'
 ].join('\n    ');
 
@@ -205,9 +206,12 @@ const logoSource = [
 ].find((p) => fs.existsSync(p));
 if (logoSource) copyFile(logoSource, path.join(OUT, 'logo.png'));
 
-const iconSource = [path.join(ROOT, 'Logo.png'), path.join(ROOT, 'art', 'icon.png')]
+const iconSource = [path.join(ROOT, 'art', 'icon.png'), path.join(ROOT, 'Logo.png')]
   .find((p) => fs.existsSync(p));
 if (iconSource) copyFile(iconSource, path.join(OUT, 'favicon.png'));
+
+const faviconIcoSource = path.join(ROOT, 'docs', 'favicon.ico');
+if (fs.existsSync(faviconIcoSource)) copyFile(faviconIcoSource, path.join(OUT, 'favicon.ico'));
 
 /* ---------- 4. PWA / Service Worker / manifest ---------- */
 const pwaFiles = ['sw.js', 'pwa.js', 'manifest.webmanifest', 'version.json', '_headers'];
@@ -389,7 +393,8 @@ if (aiHtmlPath) {
   buildPage({
     source: aiHtmlPath,
     target: path.join(OUT, 'ai', 'ai-assistant.html'),
-    scripts: aiScripts
+    scripts: aiScripts,
+    head: '<link rel="icon" type="image/png" href="../favicon.png">'
   });
   for (const asset of ['qrcode.min.js', 'Logo.png', 'ai-assistant.css', 'ai-assistant.js', 'remote-bridge.js']) {
     const from = path.join(path.dirname(aiHtmlPath), asset);
@@ -492,6 +497,7 @@ const GUI_STYLE = [
 
 const GUI_HEAD = [
   '<link rel="manifest" href="../manifest.webmanifest">',
+  '<link rel="icon" type="image/png" href="../favicon.png">',
   '<link rel="preload" href="index.js" as="script" fetchpriority="high">',
   GUI_STYLE
 ].join('\n    ');

@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('DesktopSettingsPreload', {
   setStageAreaBackgroundImage: (imageData) => ipcRenderer.invoke('set-stage-area-background-image', imageData),
   setTopBarDeviceStats: (topBarDeviceStats) => ipcRenderer.invoke('set-top-bar-device-stats', topBarDeviceStats),
   setContextMenuGlass: (contextMenuGlass) => ipcRenderer.invoke('set-context-menu-glass', contextMenuGlass),
+  setCloseHomeToTray: (closeHomeToTray) => ipcRenderer.invoke('set-close-home-to-tray', closeHomeToTray),
   setHomeLogo: (homeLogo) => ipcRenderer.invoke('set-home-logo', homeLogo),
   setHomeLogoText: (homeLogoText) => ipcRenderer.invoke('set-home-logo-text', homeLogoText),
   setHomeBackground: (homeBackground) => ipcRenderer.invoke('set-home-background', homeBackground),

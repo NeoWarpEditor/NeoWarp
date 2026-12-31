@@ -3,6 +3,7 @@
   <head>
     <title>NeoWarp Desktop Download Statistics</title>
     <meta charset="utf-8">
+    <link rel="icon" type="image/x-icon" href="favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>
       :root {
@@ -51,7 +52,7 @@
     <p>The <a href="https://aur.archlinux.org/packages/turbowarp-desktop-bin">Arch User Repository</a> package downloads the linux-armv7l tar.gz.</p>
     <main><p>Loading...</p></main>
     <script>
-      fetch('https://api.github.com/repos/Shiyuan-318/NeoWarp/releases?per_page=100')
+      fetch('https://api.github.com/repos/NeoWarpEditor/NeoWarp/releases?per_page=100')
         .then((r) => {
           if (!r.ok) throw new Error('Unexpected status code: ' + r.status);
           return r.json();

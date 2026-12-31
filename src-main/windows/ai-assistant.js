@@ -705,12 +705,21 @@ class AIAssistantWindow extends AbstractWindow {
     // 隐藏编辑器刚创建时页面可能还没挂好 AI 监听（就绪信号未到）。先等它就绪
     // 再派发，否则调用石沉大海，AI 侧只会看到 30 秒超时（"AI 读不到新工程"）。
     // 信号迟迟不来（异常/旧版本页面）也按旧行为继续派发，宁多等不误事。
-    // 撤销 AI 更改要整体重载工程，大工程可能远超普通工具调用的 30 秒
+    // 撤销 AI 更改要整体重载工程，大工程可能远超普通工具调用的 30 秒；
+    // 扩展安装/开发和创建角色/造型要下载素材或等 worker 加载，也放宽一些
     const SLOW_TOOLS = {
-      undoAIChanges: 180000
+      undoAIChanges: 180000,
+      installExtension: 60000,
+      developExtension: 60000,
+      addSprite: 60000,
+      addSpriteFromLibrary: 60000,
+      addSpriteFromUrl: 60000,
+      addCostumeFromLibrary: 60000,
+      addCostumeFromUrl: 60000,
+      addSvg: 60000
     };
     if (this.editorWindow.aiListenersReady !== true) {
-      const settleBudget = SLOW_TOOLS[toolName] ? 170000 : 25000;
+      const settleBudget = toolName === 'undoAIChanges' ? 170000 : 25000;
       await Promise.race([
         this.editorWindow.aiListenersReadyPromise,
         new Promise(resolve => setTimeout(resolve, settleBudget))

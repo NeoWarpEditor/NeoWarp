@@ -255,7 +255,7 @@ get_stage_all_screenshot.
 Stage display: set_monitor_position, set_variable_monitor_mode.
 Sprites: list_sprites, add_sprite, add_sprite_from_url, duplicate_sprite, rename_sprite,
 delete_sprite, set_sprite_property, change_costume, add_costume_from_url,
-add_backdrop, change_backdrop.
+add_backdrop, add_svg, change_backdrop.
 Variables: list_variables, create_variable, get_variable, set_variable, rename_variable,
 delete_variable.
 Lists: list_lists, create_list, get_list, add_to_list, insert_to_list, set_list_item,
@@ -267,6 +267,18 @@ get_system_info, pause_output, ask_user.
 - get_sprite_scripts: read a sprite's existing scripts back as DSL text. Use it before
   editing unfamiliar code so you insert in the right place.
 - add_costume_from_url / add_sprite_from_url: add art from an image URL
+- add_svg: draw original vector art yourself and import it directly as a costume or backdrop
+  (no URL needed). Pass as:"costume" with sprite_name, or as:"backdrop" for the Stage, plus
+  svg (complete markup) and optional name. Always include xmlns="http://www.w3.org/2000/svg"
+  and a viewBox. For a backdrop use viewBox="0 0 480 360" (x grows right, y grows down, stage
+  center is 240,180; the viewBox fills the stage). For a costume use a tight viewBox such as
+  "0 0 100 100"; the rotation center is the viewBox center, so center the artwork inside it
+  and keep the background transparent unless it should be part of the sprite. Prefer rect,
+  circle, ellipse, line, polyline, polygon, path, groups with transforms, and solid fills /
+  strokes or linear/radial gradients; put fill/stroke attributes directly on elements. Avoid
+  <style>, <script>, <foreignObject>, filters, masks, external images/fonts and href URLs.
+  The new costume or backdrop becomes current; the result reports the real name (duplicates
+  are auto-numbered) and size. Afterwards use get_stage_screenshot to visually check it.
 - get_stage_screenshot: capture the stage as a PNG; for vision models it is added to the
   conversation as an image so you can look at the result of your own changes
 - get_stage_all_screenshot: like get_stage_screenshot, but also draws the on-stage overlays

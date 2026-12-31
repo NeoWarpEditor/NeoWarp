@@ -367,6 +367,24 @@ class Settings {
     this.data.contextMenuGlass = contextMenuGlass === true;
   }
 
+  // NeoWarp: 关闭主页时最小化到系统托盘（桌面设置 → UI 设置）。
+  // 开启后关闭主页窗口仅隐藏到托盘，其它窗口保持不变，应用继续运行；
+  // 可通过托盘菜单重新显示主页或退出 NeoWarp。默认关闭。
+  get closeHomeToTray () {
+    return this.data.closeHomeToTray === true;
+  }
+  set closeHomeToTray (closeHomeToTray) {
+    this.data.closeHomeToTray = closeHomeToTray === true;
+  }
+
+  // 默认文件关联（sb3/viewsb3/np1/npnp 自动关联、不自动关联 js）已初始化版本
+  get fileAssociationsAutoVersion () {
+    return this.data.fileAssociationsAutoVersion || 0;
+  }
+  set fileAssociationsAutoVersion (fileAssociationsAutoVersion) {
+    this.data.fileAssociationsAutoVersion = fileAssociationsAutoVersion || 0;
+  }
+
   get lastUpdateCheckDate () {
     return this.data.lastUpdateCheckDate || null;
   }

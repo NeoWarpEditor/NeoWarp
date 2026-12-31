@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="Logo.png" width="140" alt="NeoWarp Logo"/>
+<img src="art/icon.png" width="140" alt="NeoWarp Logo"/>
 
 # NeoWarp
 
@@ -179,7 +179,7 @@ Natively opens / associates with the following formats:
 
 ## Download & Installation
 
-Please visit the project's [Releases](https://github.com/Shiyuan-318/NeoWarp/releases) page to download the package matching your system:
+Please visit the project's [Releases](https://github.com/NeoWarpEditor/NeoWarp/releases) page to download the package matching your system:
 
 | Platform | Package |
 | --- | --- |
@@ -203,7 +203,7 @@ NeoWarp's mobile clients:
 ## Building from Source
 
 ```bash
-git clone --recursive https://github.com/Shiyuan-318/NeoWarp.git
+git clone --recursive https://github.com/NeoWarpEditor/NeoWarp.git
 cd NeoWarp
 npm install              # Install dependencies (runs patch-package automatically)
 npm run fetch            # Download asset libraries, the packager and extension resources
@@ -261,7 +261,7 @@ This project is released under the **GNU General Public License v3.0** — see t
 ## Contact
 
 - Author: Shiyuan
-- GitHub: [Shiyuan-318/NeoWarp](https://github.com/Shiyuan-318/NeoWarp)
+- GitHub: [NeoWarpEditor/NeoWarp](https://github.com/NeoWarpEditor/NeoWarp)
 - Website: [np.sy1.top](https://np.sy1.top)
 - QQ Group: **517453896**
 
