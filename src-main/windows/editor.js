@@ -329,6 +329,9 @@ class EditorWindow extends ProjectRunningWindow {
     // 按钮覆盖层用下面的硬编码兜底；深浅切换时另一主题的颜色直接复用，
     // 不会闪色。仅读取 title-bar-overlay-color 频道，格式见取值处校验。
     this.overlayColors = {};
+    // 渲染层是否已经上报过实际主题（gui.html 启动画面内联脚本就会尽早
+    // 上报一次），上报后主进程不再用 getEffectiveTheme 的猜测覆盖它
+    this.overlayThemeReported = false;
 
     // NeoWarp AI：当前工程的随机编号（渲染层从工程文件的 NeoWarpAI 文件读出，
     // 首次使用 AI 时生成）。AI 助手窗口据此按工程分开保存聊天记录。
@@ -499,7 +502,11 @@ class EditorWindow extends ProjectRunningWindow {
       // 在构造完窗口后异步取一次生效主题
       getEffectiveTheme().then((theme) => {
         if (this.window.isDestroyed()) return;
-        this.overlayTheme = theme === 'dark' ? 'dark' : 'light';
+        // 渲染层已上报实际主题时以渲染层为准（编辑器自身主题可能与系统/
+        // 全局设置不同，且这个异步结果可能是 3 秒超时后的系统外观兜底）
+        if (!this.overlayThemeReported) {
+          this.overlayTheme = theme === 'dark' ? 'dark' : 'light';
+        }
         this.updateTitleBarOverlay();
       }).catch(() => {});
     }
@@ -516,6 +523,10 @@ class EditorWindow extends ProjectRunningWindow {
         return;
       }
       this.overlayColors[data.theme] = data.color;
+      // 渲染层上报的颜色所属主题就是当前实际主题，直接切换过去，
+      // 避免主进程按系统外观猜错的深浅主题把上报颜色挡在门外
+      this.overlayTheme = data.theme;
+      this.overlayThemeReported = true;
       this.updateTitleBarOverlay();
     });
 
@@ -1068,6 +1079,7 @@ class EditorWindow extends ProjectRunningWindow {
       // 配置了与全局设置不同的主题）
       if (process.platform === 'win32') {
         this.overlayTheme = data && data.theme === 'dark' ? 'dark' : 'light';
+        this.overlayThemeReported = true;
         this.updateTitleBarOverlay();
       }
       // 统一走 AIAssistantWindow.broadcastTheme：里面会连同 SOLO（子类）一起广播

@@ -23247,7 +23247,7 @@ index 0000000..aad762b
 +</svg>
 \ No newline at end of file
 diff --git a/node_modules/scratch-gui/src/components/menu-bar/menu-bar.css b/node_modules/scratch-gui/src/components/menu-bar/menu-bar.css
-index 444e77c..d3eaac0 100644
+index 612c371..1e534c3 100644
 --- a/node_modules/scratch-gui/src/components/menu-bar/menu-bar.css
 +++ b/node_modules/scratch-gui/src/components/menu-bar/menu-bar.css
 @@ -25,9 +25,9 @@
@@ -23349,8 +23349,117 @@ index 444e77c..d3eaac0 100644
  .disabled {
      opacity: 0.5;
  }
+@@ -234,3 +266,108 @@
+     text-decoration: none;
+ }
+ 
++/* NeoWarp: collaboration status pill */
++.collab-status {
++    display: inline-flex;
++    align-items: center;
++    gap: 0.375rem;
++    flex: none;
++    height: 28px;
++    margin: 0 0.125rem;
++    padding: 0 0.625rem;
++    border: 1px solid rgba(255, 255, 255, 0.24);
++    border-radius: 999px;
++    background-color: rgba(255, 255, 255, 0.16);
++    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
++    color: $menu-bar-foreground;
++    font-family: inherit;
++    font-size: 0.75rem;
++    font-weight: 500;
++    line-height: 1;
++    white-space: nowrap;
++    cursor: pointer;
++    user-select: none;
++    appearance: none;
++    transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.1s ease;
++}
++
++.collab-status:hover {
++    background-color: rgba(255, 255, 255, 0.26);
++    border-color: rgba(255, 255, 255, 0.38);
++}
++
++.collab-status:active {
++    background-color: rgba(255, 255, 255, 0.2);
++    transform: scale(0.97);
++}
++
++.collab-status:focus-visible {
++    outline: 2px solid rgba(255, 255, 255, 0.85);
++    outline-offset: 2px;
++}
++
++.collab-status-dot {
++    flex: none;
++    width: 8px;
++    height: 8px;
++    border-radius: 50%;
++    background-color: #4ade80;
++    box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.22), 0 0 8px rgba(74, 222, 128, 0.65);
++    animation: collab-status-pulse 2s ease-in-out infinite;
++}
++
++@keyframes collab-status-pulse {
++    0%,
++    100% {
++        box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.22), 0 0 8px rgba(74, 222, 128, 0.65);
++    }
++    50% {
++        box-shadow: 0 0 0 4px rgba(74, 222, 128, 0.12), 0 0 10px rgba(74, 222, 128, 0.75);
++    }
++}
++
++@media (prefers-reduced-motion: reduce) {
++    .collab-status,
++    .collab-status-dot {
++        animation: none;
++        transition: none;
++    }
++}
++
++.collab-status-label {
++    font-weight: 600;
++    letter-spacing: 0.02em;
++}
++
++.collab-status-divider {
++    width: 1px;
++    height: 12px;
++    margin: 0 1px;
++    background-color: rgba(255, 255, 255, 0.28);
++}
++
++.collab-status-role {
++    color: rgba(255, 255, 255, 0.82);
++    font-weight: 500;
++}
++
++.collab-status-count {
++    display: inline-flex;
++    align-items: center;
++    gap: 3px;
++    height: 20px;
++    padding: 0 0.4rem;
++    border-radius: 999px;
++    background-color: rgba(255, 255, 255, 0.22);
++    color: $menu-bar-foreground;
++    font-size: 0.6875rem;
++    font-weight: 600;
++    font-variant-numeric: tabular-nums;
++}
++
++.collab-status-count-icon {
++    width: 11px;
++    height: 11px;
++    fill: currentColor;
++    opacity: 0.9;
++}
 diff --git a/node_modules/scratch-gui/src/components/menu-bar/menu-bar.jsx b/node_modules/scratch-gui/src/components/menu-bar/menu-bar.jsx
-index 6caddb5..d7fbdbb 100644
+index 6caddb5..2440d44 100644
 --- a/node_modules/scratch-gui/src/components/menu-bar/menu-bar.jsx
 +++ b/node_modules/scratch-gui/src/components/menu-bar/menu-bar.jsx
 @@ -94,6 +94,7 @@ import aboutIcon from './icon--about.svg';
@@ -23569,50 +23678,41 @@ index 6caddb5..d7fbdbb 100644
      buildAboutMenu (onClickAbout) {
          if (!onClickAbout) {
              // hide the button
-@@ -492,6 +646,42 @@ class MenuBar extends React.Component {
+@@ -492,6 +646,33 @@ class MenuBar extends React.Component {
              >
                  <div className={styles.mainMenu}>
                      <div className={styles.fileGroup}>
 +                        {/* NeoWarp: Collaboration status indicator */}
 +                        {this.props.collaborationState && this.props.collaborationState.isCollaborating && (
-+                            <div
-+                                className={classNames(styles.menuBarItem, styles.hoverable, styles.collabStatus)}
++                            <button
++                                type="button"
++                                className={styles.collabStatus}
 +                                onClick={this.handleCollaborationChat}
-+                                style={{
-+                                    backgroundColor: 'rgba(0, 122, 255, 0.15)',
-+                                    borderRadius: '8px',
-+                                    padding: '0 12px',
-+                                    margin: '0 4px',
-+                                    cursor: 'pointer',
-+                                    display: 'flex',
-+                                    alignItems: 'center',
-+                                    gap: '6px'
-+                                }}
++                                title="点击打开协作聊天"
 +                            >
-+                                <span style={{
-+                                    width: '8px',
-+                                    height: '8px',
-+                                    borderRadius: '50%',
-+                                    backgroundColor: '#34C759',
-+                                    display: 'inline-block'
-+                                }} />
-+                                <span style={{
-+                                    color: '#007AFF',
-+                                    fontSize: '13px',
-+                                    fontWeight: '500',
-+                                    whiteSpace: 'nowrap'
-+                                }}>
-+                                    {this.props.collaborationState.role === 'host'
-+                                        ? `协作中-管理员-在线人数 : ${this.props.collaborationState.onlineCount}`
-+                                        : '协作中-参与者'
-+                                    }
++                                <span className={styles.collabStatusDot} aria-hidden="true" />
++                                <span className={styles.collabStatusLabel}>协作中</span>
++                                <span className={styles.collabStatusDivider} aria-hidden="true" />
++                                <span className={styles.collabStatusRole}>
++                                    {this.props.collaborationState.role === 'host' ? '管理员' : '参与者'}
 +                                </span>
-+                            </div>
++                                <span className={styles.collabStatusCount}>
++                                    <svg
++                                        className={styles.collabStatusCountIcon}
++                                        viewBox="0 0 24 24"
++                                        aria-hidden="true"
++                                        focusable="false"
++                                    >
++                                        <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z" />
++                                    </svg>
++                                    {this.props.collaborationState.onlineCount || 1}
++                                </span>
++                            </button>
 +                        )}
                          {this.props.errors.length > 0 && <div>
                              <MenuLabel
                                  open={this.props.errorsMenuOpen}
-@@ -505,6 +695,7 @@ class MenuBar extends React.Component {
+@@ -505,6 +686,7 @@ class MenuBar extends React.Component {
                                      height={20}
                                  />
                                  <img
@@ -23620,7 +23720,7 @@ index 6caddb5..d7fbdbb 100644
                                      src={dropdownCaret}
                                      draggable={false}
                                      width={8}
-@@ -561,7 +752,7 @@ class MenuBar extends React.Component {
+@@ -561,7 +743,7 @@ class MenuBar extends React.Component {
                              onRequestOpen={this.props.onClickSettings}
                              settingsMenuOpen={this.props.settingsMenuOpen}
                          />)}
@@ -23629,7 +23729,7 @@ index 6caddb5..d7fbdbb 100644
                              <MenuLabel
                                  open={this.props.fileMenuOpen}
                                  onOpen={this.props.onClickFile}
-@@ -581,6 +772,7 @@ class MenuBar extends React.Component {
+@@ -581,6 +763,7 @@ class MenuBar extends React.Component {
                                      />
                                  </span>
                                  <img
@@ -23637,7 +23737,7 @@ index 6caddb5..d7fbdbb 100644
                                      src={dropdownCaret}
                                      draggable={false}
                                      width={8}
-@@ -637,6 +829,7 @@ class MenuBar extends React.Component {
+@@ -637,6 +820,7 @@ class MenuBar extends React.Component {
                                          </MenuItem>
                                          <SB3Downloader
                                              showSaveFilePicker={this.props.showSaveFilePicker}
@@ -23645,7 +23745,7 @@ index 6caddb5..d7fbdbb 100644
                                          >
                                              {(_className, downloadProject, extended) => (
                                                  <React.Fragment>
-@@ -665,6 +858,16 @@ class MenuBar extends React.Component {
+@@ -665,6 +849,16 @@ class MenuBar extends React.Component {
                                                                      id="tw.saveAs"
                                                                  />
                                                              </MenuItem>
@@ -23662,7 +23762,7 @@ index 6caddb5..d7fbdbb 100644
                                                          </React.Fragment>
                                                      )}
                                                      {notScratchDesktop() && (
-@@ -691,6 +894,19 @@ class MenuBar extends React.Component {
+@@ -691,6 +885,19 @@ class MenuBar extends React.Component {
                                              )}
                                          </SB3Downloader>
                                      </MenuSection>
@@ -23682,7 +23782,7 @@ index 6caddb5..d7fbdbb 100644
                                      {this.props.onClickPackager && (
                                          <MenuSection>
                                              <MenuItem
-@@ -736,6 +952,7 @@ class MenuBar extends React.Component {
+@@ -736,6 +943,7 @@ class MenuBar extends React.Component {
                                  />
                              </span>
                              <img
@@ -23690,7 +23790,7 @@ index 6caddb5..d7fbdbb 100644
                                  src={dropdownCaret}
                                  draggable={false}
                                  width={8}
-@@ -925,6 +1142,82 @@ class MenuBar extends React.Component {
+@@ -925,6 +1133,82 @@ class MenuBar extends React.Component {
                                  </span>
                              </div>
                          )}
@@ -23773,7 +23873,7 @@ index 6caddb5..d7fbdbb 100644
                      </div>
  
                      <Divider className={styles.divider} />
-@@ -1011,27 +1304,24 @@ class MenuBar extends React.Component {
+@@ -1011,27 +1295,24 @@ class MenuBar extends React.Component {
                              />
                          ) : []))}
                      </div>
@@ -23819,7 +23919,7 @@ index 6caddb5..d7fbdbb 100644
                  </div>
  
                  <div className={styles.accountInfoGroup}>
-@@ -1068,6 +1358,7 @@ MenuBar.propTypes = {
+@@ -1068,6 +1349,7 @@ MenuBar.propTypes = {
      canCreateNew: PropTypes.bool,
      canEditTitle: PropTypes.bool,
      canManageFiles: PropTypes.bool,
@@ -23827,7 +23927,7 @@ index 6caddb5..d7fbdbb 100644
      canRemix: PropTypes.bool,
      canSave: PropTypes.bool,
      canShare: PropTypes.bool,
-@@ -1114,6 +1405,7 @@ MenuBar.propTypes = {
+@@ -1114,6 +1396,7 @@ MenuBar.propTypes = {
      onClickAddonSettings: PropTypes.func,
      onClickDesktopSettings: PropTypes.func,
      onClickPackager: PropTypes.func,
@@ -23835,7 +23935,7 @@ index 6caddb5..d7fbdbb 100644
      onClickRestorePoints: PropTypes.func,
      onClickEdit: PropTypes.func,
      onClickFile: PropTypes.func,
-@@ -1126,6 +1418,20 @@ MenuBar.propTypes = {
+@@ -1126,6 +1409,20 @@ MenuBar.propTypes = {
      onClickSaveAsCopy: PropTypes.func,
      onClickSettings: PropTypes.func,
      onClickSettingsModal: PropTypes.func,
@@ -23856,7 +23956,7 @@ index 6caddb5..d7fbdbb 100644
      onLogOut: PropTypes.func,
      onOpenRegistration: PropTypes.func,
      onOpenTipLibrary: PropTypes.func,
-@@ -1175,6 +1481,7 @@ const mapStateToProps = (state, ownProps) => {
+@@ -1175,6 +1472,7 @@ const mapStateToProps = (state, ownProps) => {
          errors: state.scratchGui.tw.compileErrors,
          errorsMenuOpen: errorsMenuOpen(state),
          isPlayerOnly: state.scratchGui.mode.isPlayerOnly,

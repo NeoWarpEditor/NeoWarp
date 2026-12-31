@@ -83,10 +83,22 @@
 
         var splash = document.getElementById('splash-waiting-for-js');
         splash.setAttribute('data-theme', theme);
+        var splashColor = '#333333';
         if (theme !== 'dark') {
           splash.style.backgroundColor = accent;
+          splashColor = accent;
         }
         splash.hidden = false;
+
+        // NeoWarp: Windows 窗口控制按钮覆盖层底色尽早与启动画面一致，
+        // 避免主脚本加载期间右上角沿用主进程的兜底颜色（或上报空颜色）
+        try {
+          if (window.EditorPreload && window.EditorPreload.sendTitleBarOverlayColor) {
+            window.EditorPreload.sendTitleBarOverlayColor(theme, splashColor);
+          }
+        } catch (e) {
+          // 上报失败时主进程保留兜底颜色
+        }
       })();
     </script>
 

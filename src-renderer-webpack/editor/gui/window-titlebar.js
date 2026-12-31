@@ -126,11 +126,41 @@ let colorObserver = null;
 /** 每个主题最近上报成功的颜色，用于去重 */
 const pushedColors = {dark: '', light: ''};
 
+/** 启动画面元素（gui.html 内联脚本负责显隐与底色），用于首帧取色 */
+const getSplashScreen = () => document.getElementById('splash-waiting-for-js');
+
+/**
+ * 当前实际深浅主题：优先 <html> 上由编辑器维护的 data-gui-theme；
+ * 编辑器挂载前该属性还不存在，此时跟随启动画面的 data-theme。
+ */
+const isDarkUi = () => {
+  const attr = document.documentElement.getAttribute('data-gui-theme');
+  if (attr === 'dark') return true;
+  if (attr === 'light') return false;
+  const splash = getSplashScreen();
+  return !!(splash && splash.getAttribute('data-theme') === 'dark');
+};
+
+/**
+ * 读取元素的不透明背景色；元素不存在或背景透明时返回 null。
+ */
+const readOpaqueBackground = (el) => {
+  if (!el) return null;
+  const bg = window.getComputedStyle(el).backgroundColor;
+  if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+    return bg;
+  }
+  return null;
+};
+
 /**
  * 任意 CSS 颜色（hsla/rgba/命名色等）→ #rrggbb。
- * 覆盖层需要不透明底色，带透明度或解析失败时返回 null。
+ * 覆盖层需要不透明底色，空值、非法颜色、带透明度或解析失败时返回 null。
  */
 const cssColorToHex = (color) => {
+  if (typeof color !== 'string' || !color.trim()) {
+    return null;
+  }
   try {
     const canvas = document.createElement('canvas');
     canvas.width = 1;
@@ -139,8 +169,14 @@ const cssColorToHex = (color) => {
     if (!ctx) {
       return null;
     }
-    ctx.fillStyle = '#000000';
+    // 用透明色作哨兵：给 fillStyle 赋非法颜色时浏览器会保持原值，
+    // 借此区分"解析失败"与"真的是黑色"，避免空/非法颜色被当成 #000000
+    ctx.fillStyle = 'rgba(0, 0, 0, 0)';
+    const sentinel = ctx.fillStyle;
     ctx.fillStyle = color;
+    if (ctx.fillStyle === sentinel) {
+      return null;
+    }
     ctx.fillRect(0, 0, 1, 1);
     const data = ctx.getImageData(0, 0, 1, 1).data;
     if (data[3] < 255) {
@@ -158,7 +194,8 @@ const cssColorToHex = (color) => {
  * normal 模式 = 自绘标题条元素；
  * 元素尚未渲染时退回 <html> 上的主题变量（与 gui.css 同一变量），
  * 再退 meta theme-color（scratch-gui 每次应用主题都会写入解析后的
- * 顶栏底色），全都没有时返回 null。
+ * 顶栏底色）；编辑器还没应用主题时（启动阶段）最后退回启动画面的
+ * 实际底色，全都没有时返回 null。
  */
 const readTitleBarColor = () => {
   const candidates = [];
@@ -175,22 +212,24 @@ const readTitleBarColor = () => {
     }
   }
   for (const el of candidates) {
-    const bg = window.getComputedStyle(el).backgroundColor;
-    if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+    const bg = readOpaqueBackground(el);
+    if (bg) {
       return bg;
     }
   }
-  const isDark = document.documentElement.getAttribute('data-gui-theme') === 'dark';
+  const isDark = isDarkUi();
   const variable = isDark ? '--menu-bar-background' : '--looks-secondary';
   const value = window.getComputedStyle(document.documentElement).getPropertyValue(variable);
   if (value && value.trim()) {
     return value.trim();
   }
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) {
+  if (meta && meta.getAttribute('content')) {
     return meta.getAttribute('content');
   }
-  return null;
+  // 启动阶段主题变量/meta 都还没写入，启动画面铺满整个窗口，
+  // 按钮区取启动画面当前画出的底色，保证与周围颜色一致
+  return readOpaqueBackground(getSplashScreen());
 };
 
 /**
@@ -206,8 +245,7 @@ const pushOverlayColor = () => {
     if (!preload || !preload.sendTitleBarOverlayColor) {
       return;
     }
-    const isDark = document.documentElement.getAttribute('data-gui-theme') === 'dark';
-    const theme = isDark ? 'dark' : 'light';
+    const theme = isDarkUi() ? 'dark' : 'light';
     const color = cssColorToHex(readTitleBarColor() || '');
     if (color === null || color === pushedColors[theme]) {
       return;
